@@ -222,6 +222,7 @@ struct DownloadsView: View {
 struct DownloadFolderDetailView: View {
     let folderID: String
     @ObservedObject private var downloadManager = DownloadManager.shared
+    @ObservedObject private var historyManager = HistoryManager.shared
 
     private var folder: DownloadFolder? {
         downloadManager.completedFolders.first { $0.id == folderID }
@@ -230,18 +231,32 @@ struct DownloadFolderDetailView: View {
     var body: some View {
         Group {
             if let folder = folder {
+                let record = historyManager.showRecord(for: folder.videoTitle)
+                let resumeListIdx: Int = {
+                    if let rec = record,
+                       let match = folder.episodes.firstIndex(where: { $0.episodeIndex == rec.lastEpisodeIndex }) {
+                        return match
+                    }
+                    return 0
+                }()
+
                 List {
                     Section {
                         NavigationLink {
-                            PlayerScreenView(offlineEpisodes: folder.episodes, startIndex: 0)
+                            PlayerScreenView(offlineEpisodes: folder.episodes, startIndex: resumeListIdx)
                         } label: {
                             HStack {
                                 Image(systemName: "play.circle.fill")
                                     .font(.title2)
                                     .foregroundStyle(Color.accentColor)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("離線連續播放全部 (\(folder.episodes.count) 集)")
-                                        .font(.subheadline.bold())
+                                    if let rec = record {
+                                        Text("繼續離線觀看 \(rec.lastEpisodeTitle) · \(rec.formattedLastTimecode)")
+                                            .font(.subheadline.bold())
+                                    } else {
+                                        Text("離線連續播放全部 (\(folder.episodes.count) 集)")
+                                            .font(.subheadline.bold())
+                                    }
                                     Text("總計 \(folder.formattedSize)，播完自動連播下一集")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -253,17 +268,37 @@ struct DownloadFolderDetailView: View {
 
                     Section("已下載集數") {
                         ForEach(Array(folder.episodes.enumerated()), id: \.element.id) { idx, ep in
+                            let epProg = historyManager.episodeProgress(for: folder.videoTitle, episodeIndex: ep.episodeIndex)
+                            let isLast = record?.lastEpisodeIndex == ep.episodeIndex
+
                             NavigationLink {
                                 PlayerScreenView(offlineEpisodes: folder.episodes, startIndex: idx)
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(ep.episodeTitle)
-                                            .font(.subheadline.weight(.medium))
+                                        HStack(spacing: 6) {
+                                            Text(ep.episodeTitle)
+                                                .font(.subheadline.weight(isLast ? .bold : .medium))
+                                                .foregroundStyle(isLast ? Color.accentColor : .primary)
+                                            if isLast {
+                                                Text("上次看到")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color.accentColor.opacity(0.15))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
                                         HStack(spacing: 8) {
                                             Label("已離線", systemImage: "checkmark.circle.fill")
                                                 .font(.caption2)
                                                 .foregroundStyle(.green)
+                                            if let prog = epProg, prog.positionSeconds > 5 {
+                                                Text("進度 \(prog.formattedPosition)")
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(Color.accentColor)
+                                            }
                                             if !ep.formattedSize.isEmpty {
                                                 Text(ep.formattedSize)
                                                     .font(.caption2.monospacedDigit())

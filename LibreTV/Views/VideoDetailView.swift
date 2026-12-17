@@ -6,6 +6,7 @@ struct VideoDetailView: View {
 
     @ObservedObject private var downloadManager = DownloadManager.shared
     @ObservedObject private var favoritesManager = FavoritesManager.shared
+    @ObservedObject private var historyManager = HistoryManager.shared
     @State private var selectedGroupIndex = 0
     @State private var isBatchDownloadMode = false
     @State private var selectedEpisodeIDs: Set<String> = []
@@ -21,6 +22,10 @@ struct VideoDetailView: View {
         guard !currentVideo.playGroups.isEmpty else { return nil }
         let safeIdx = min(selectedGroupIndex, currentVideo.playGroups.count - 1)
         return currentVideo.playGroups[safeIdx]
+    }
+
+    private var savedRecord: ShowPlaybackRecord? {
+        historyManager.showRecord(for: currentVideo.title)
     }
 
     var body: some View {
@@ -118,7 +123,12 @@ struct VideoDetailView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if let actors = currentVideo.actors, !actors.isEmpty {
+                if let record = savedRecord {
+                    Label("上次看到：\(record.lastEpisodeTitle) · \(record.formattedLastTimecode)", systemImage: "clock.arrow.circlepath")
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                        .lineLimit(1)
+                } else if let actors = currentVideo.actors, !actors.isEmpty {
                     Text("主演：\(actors)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -129,13 +139,21 @@ struct VideoDetailView: View {
 
                 HStack(spacing: 8) {
                     if let group = activeGroup, !group.episodes.isEmpty {
+                        let resumeIdx = min(max(savedRecord?.lastEpisodeIndex ?? 0, 0), group.episodes.count - 1)
+                        let buttonLabel: String = {
+                            if let record = savedRecord {
+                                return "續看 \(record.lastEpisodeTitle) · \(record.formattedLastTimecode)"
+                            }
+                            return "立即播放"
+                        }()
                         NavigationLink {
-                            PlayerScreenView(video: currentVideo, group: group, episodeIndex: 0)
+                            PlayerScreenView(video: currentVideo, group: group, episodeIndex: resumeIdx)
                         } label: {
-                            Label("立即播放", systemImage: "play.fill")
-                                .font(.subheadline.bold())
+                            Label(buttonLabel, systemImage: "play.fill")
+                                .font(.caption.bold())
+                                .lineLimit(1)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 9)
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -313,16 +331,27 @@ struct VideoDetailView: View {
             }
             .buttonStyle(.plain)
         } else {
+            let epProgress = historyManager.episodeProgress(for: currentVideo.title, episodeIndex: index)
+            let isLastWatched = savedRecord?.lastEpisodeIndex == index
+
             HStack(spacing: 4) {
                 NavigationLink {
                     PlayerScreenView(video: currentVideo, group: group, episodeIndex: index)
                 } label: {
-                    Text(episode.title)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .padding(.leading, 8)
+                    VStack(spacing: 2) {
+                        Text(episode.title)
+                            .font(.caption.weight(isLastWatched ? .bold : .medium))
+                            .foregroundStyle(isLastWatched ? Color.accentColor : .primary)
+                            .lineLimit(1)
+                        if let prog = epProgress, prog.positionSeconds > 5 {
+                            Text(prog.formattedPosition)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(isLastWatched ? Color.accentColor : .secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, epProgress != nil ? 6 : 10)
+                    .padding(.leading, 8)
                 }
                 .buttonStyle(.plain)
 
@@ -343,7 +372,11 @@ struct VideoDetailView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .background(Color(.secondarySystemBackground))
+            .background(isLastWatched ? Color.accentColor.opacity(0.12) : Color(.secondarySystemBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isLastWatched ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1.2)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }

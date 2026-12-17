@@ -49,12 +49,14 @@ final class PlayerController: ObservableObject {
     private var loadedKey: String?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var resignObserver: NSObjectProtocol?
     private var hasSkippedOutroForCurrent = false
     private var lastSavedTick = 0
 
     private var currentShowTitle: String = ""
     private var currentVideo: VideoItem?
     private var currentGroup: PlaySourceGroup?
+    private var currentOfflineEpisode: DownloadItem?
     private var currentEpisodeIndex: Int = 0
     private var onEpisodeEnded: (() -> Void)?
 
@@ -98,8 +100,11 @@ final class PlayerController: ObservableObject {
         self.canUndoIntroSkip = false
 
         if !offlineEpisodes.isEmpty, episodeIndex >= 0, episodeIndex < offlineEpisodes.count {
-            self.currentShowTitle = offlineEpisodes[episodeIndex].videoTitle
+            let offline = offlineEpisodes[episodeIndex]
+            self.currentOfflineEpisode = offline
+            self.currentShowTitle = offline.videoTitle
         } else {
+            self.currentOfflineEpisode = nil
             self.currentShowTitle = video?.title ?? ""
         }
 
@@ -109,11 +114,14 @@ final class PlayerController: ObservableObject {
         var assetURL: URL?
         var resumeSeconds: Double = 0
 
-        if !offlineEpisodes.isEmpty, episodeIndex >= 0, episodeIndex < offlineEpisodes.count {
-            let offline = offlineEpisodes[episodeIndex]
+        if let offline = currentOfflineEpisode {
             if let localURL = offline.resolveLocalURL() {
                 assetURL = localURL
                 isPlayingOffline = true
+            }
+            let saved = HistoryManager.shared.savedPosition(for: offline.videoTitle, episodeIndex: offline.episodeIndex)
+            if saved > 5 {
+                resumeSeconds = saved
             }
         } else if let group = group, episodeIndex >= 0, episodeIndex < group.episodes.count {
             let ep = group.episodes[episodeIndex]
@@ -126,11 +134,11 @@ final class PlayerController: ObservableObject {
                 isPlayingOffline = false
             }
 
-            if let video = video,
-               let history = HistoryManager.shared.entry(for: video.id),
-               history.episodeIndex == episodeIndex,
-               history.positionSeconds > 5 {
-                resumeSeconds = history.positionSeconds
+            if let video = video {
+                let saved = HistoryManager.shared.savedPosition(for: video.title, episodeIndex: episodeIndex)
+                if saved > 5 {
+                    resumeSeconds = saved
+                }
             }
         }
 
@@ -153,12 +161,12 @@ final class PlayerController: ObservableObject {
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
 
-        // Determine initial seek: saved resume position takes priority over intro skip
+        // Determine initial seek: saved resume timecode takes priority over intro skip
         let skipRule = SkipManager.shared.rule(for: currentShowTitle)
         if resumeSeconds > 0 {
             let target = CMTime(seconds: resumeSeconds, preferredTimescale: 600)
             player.seek(to: target)
-            statusText = "已自動續播上次進度 \(WatchHistoryItem.formatTime(resumeSeconds))"
+            statusText = "已續播上次觀看位置 \(WatchHistoryItem.formatTime(resumeSeconds))"
         } else if SkipManager.shared.globalAutoSkipEnabled && skipRule.isEnabled && skipRule.introSeconds > 2 {
             let target = CMTime(seconds: skipRule.introSeconds, preferredTimescale: 600)
             player.seek(to: target)
@@ -188,6 +196,17 @@ final class PlayerController: ObservableObject {
                 self?.onEpisodeEnded?()
             }
         }
+
+        // Flush exact timecode immediately if user locks screen or switches app
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.saveProgress()
+            }
+        }
     }
 
     func undoIntroSkip() {
@@ -204,25 +223,35 @@ final class PlayerController: ObservableObject {
     }
 
     func saveProgress() {
-        guard let video = currentVideo,
-              let group = currentGroup,
-              currentEpisodeIndex >= 0,
-              currentEpisodeIndex < group.episodes.count,
-              let currentItem = player.currentItem else {
-            return
-        }
-        let ep = group.episodes[currentEpisodeIndex]
+        guard let currentItem = player.currentItem else { return }
         let pos = CMTimeGetSeconds(player.currentTime())
         let dur = CMTimeGetSeconds(currentItem.duration)
         guard pos.isFinite && pos > 1 else { return }
-        HistoryManager.shared.record(
-            video: video,
-            groupName: group.name,
-            episodeIndex: currentEpisodeIndex,
-            episodeTitle: ep.title,
-            positionSeconds: pos,
-            durationSeconds: dur.isFinite ? dur : 0
-        )
+        let safeDur = dur.isFinite ? dur : 0
+
+        if let video = currentVideo,
+           let group = currentGroup,
+           currentEpisodeIndex >= 0,
+           currentEpisodeIndex < group.episodes.count {
+            let ep = group.episodes[currentEpisodeIndex]
+            HistoryManager.shared.record(
+                video: video,
+                groupName: group.name,
+                episodeIndex: currentEpisodeIndex,
+                episodeTitle: ep.title,
+                positionSeconds: pos,
+                durationSeconds: safeDur
+            )
+        } else if let offline = currentOfflineEpisode {
+            HistoryManager.shared.recordShowProgress(
+                showTitle: offline.videoTitle,
+                groupName: "",
+                episodeIndex: offline.episodeIndex,
+                episodeTitle: offline.episodeTitle,
+                positionSeconds: pos,
+                durationSeconds: safeDur
+            )
+        }
     }
 
     private func handlePeriodicTick() {
@@ -271,6 +300,10 @@ final class PlayerController: ObservableObject {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        if let resignObserver = resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
     }
 
     deinit {
@@ -279,6 +312,9 @@ final class PlayerController: ObservableObject {
         }
         if let endObserver = endObserver {
             NotificationCenter.default.removeObserver(endObserver)
+        }
+        if let resignObserver = resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
         }
         player.pause()
         player.replaceCurrentItem(with: nil)
