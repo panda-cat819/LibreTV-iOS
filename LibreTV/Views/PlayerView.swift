@@ -5,9 +5,14 @@ import SwiftUI
 struct NativeVideoPlayer: UIViewControllerRepresentable {
     let player: AVPlayer
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.player = player
+        controller.delegate = context.coordinator
         controller.allowsPictureInPicturePlayback = true
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.entersFullScreenWhenPlaybackBegins = false
@@ -20,6 +25,183 @@ struct NativeVideoPlayer: UIViewControllerRepresentable {
             uiViewController.player = player
         }
     }
+
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        ) {
+            completionHandler(true)
+        }
+    }
+}
+
+/// Owns the AVPlayer lifecycle so entering/exiting fullscreen or PiP NEVER pauses or clears the current item.
+@MainActor
+final class PlayerController: ObservableObject {
+    let player = AVPlayer()
+    @Published var playbackRate: Float = 1.0
+    @Published var isPlayingOffline = false
+    @Published var statusText: String = ""
+
+    private var loadedKey: String?
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+
+    private var currentVideo: VideoItem?
+    private var currentGroup: PlaySourceGroup?
+    private var currentEpisodeIndex: Int = 0
+    private var onEpisodeEnded: (() -> Void)?
+
+    func loadIfNeeded(
+        video: VideoItem?,
+        group: PlaySourceGroup?,
+        episodeIndex: Int,
+        offlineDownload: DownloadItem?,
+        onEpisodeEnded: @escaping () -> Void
+    ) {
+        let key: String
+        if let offline = offlineDownload {
+            key = "offline_\(offline.id)"
+        } else if let group = group, episodeIndex >= 0, episodeIndex < group.episodes.count {
+            key = "stream_\(video?.id ?? "")_\(group.id)_\(episodeIndex)_\(group.episodes[episodeIndex].url)"
+        } else {
+            key = "empty"
+        }
+
+        // Do NOT reload if we already loaded this exact episode (e.g. returning from fullscreen / PiP)
+        guard loadedKey != key else { return }
+        loadedKey = key
+
+        self.currentVideo = video
+        self.currentGroup = group
+        self.currentEpisodeIndex = episodeIndex
+        self.onEpisodeEnded = onEpisodeEnded
+
+        cleanupObservers()
+        statusText = ""
+
+        var assetURL: URL?
+        var resumeSeconds: Double = 0
+
+        if let offline = offlineDownload, let localURL = offline.resolveLocalURL() {
+            assetURL = localURL
+            isPlayingOffline = true
+        } else if let group = group, episodeIndex >= 0, episodeIndex < group.episodes.count {
+            let ep = group.episodes[episodeIndex]
+            if let localItem = DownloadManager.shared.completedDownload(for: ep.url),
+               let localURL = localItem.resolveLocalURL() {
+                assetURL = localURL
+                isPlayingOffline = true
+            } else if let remoteURL = URL(string: ep.url) {
+                assetURL = remoteURL
+                isPlayingOffline = false
+            }
+
+            if let video = video,
+               let history = HistoryManager.shared.entry(for: video.id),
+               history.episodeIndex == episodeIndex,
+               history.positionSeconds > 5 {
+                resumeSeconds = history.positionSeconds
+            }
+        }
+
+        guard let finalURL = assetURL else {
+            statusText = "無法載入影片網址，請嘗試切換其他線路"
+            return
+        }
+
+        let asset: AVURLAsset
+        if isPlayingOffline {
+            asset = AVURLAsset(url: finalURL)
+        } else {
+            asset = AVURLAsset(url: finalURL, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": [
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+                ]
+            ])
+        }
+
+        let item = AVPlayerItem(asset: asset)
+        player.replaceCurrentItem(with: item)
+
+        if resumeSeconds > 0 {
+            let target = CMTime(seconds: resumeSeconds, preferredTimescale: 600)
+            player.seek(to: target)
+            statusText = "已自動續播上次進度 \(WatchHistoryItem.formatTime(resumeSeconds))"
+        }
+
+        player.play()
+        player.rate = playbackRate
+
+        let interval = CMTime(seconds: 5, preferredTimescale: 1)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.saveProgress()
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onEpisodeEnded?()
+            }
+        }
+    }
+
+    func setRate(_ rate: Float) {
+        playbackRate = rate
+        if player.timeControlStatus == .playing {
+            player.rate = rate
+        }
+    }
+
+    func saveProgress() {
+        guard let video = currentVideo,
+              let group = currentGroup,
+              currentEpisodeIndex >= 0,
+              currentEpisodeIndex < group.episodes.count,
+              let currentItem = player.currentItem else {
+            return
+        }
+        let ep = group.episodes[currentEpisodeIndex]
+        let pos = CMTimeGetSeconds(player.currentTime())
+        let dur = CMTimeGetSeconds(currentItem.duration)
+        guard pos.isFinite && pos > 1 else { return }
+        HistoryManager.shared.record(
+            video: video,
+            groupName: group.name,
+            episodeIndex: currentEpisodeIndex,
+            episodeTitle: ep.title,
+            positionSeconds: pos,
+            durationSeconds: dur.isFinite ? dur : 0
+        )
+    }
+
+    private func cleanupObservers() {
+        if let observer = timeObserver {
+            player.removeTimeObserver(observer)
+            timeObserver = nil
+        }
+        if let endObserver = endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+    }
+
+    deinit {
+        if let observer = timeObserver {
+            player.removeTimeObserver(observer)
+        }
+        if let endObserver = endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
 }
 
 struct PlayerScreenView: View {
@@ -28,16 +210,8 @@ struct PlayerScreenView: View {
     @State private var currentEpisodeIndex: Int
     let offlineDownload: DownloadItem?
 
+    @StateObject private var controller = PlayerController()
     @ObservedObject private var downloadManager = DownloadManager.shared
-    @ObservedObject private var historyManager = HistoryManager.shared
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var player = AVPlayer()
-    @State private var playbackRate: Float = 1.0
-    @State private var isPlayingOffline = false
-    @State private var statusText: String = ""
-    @State private var timeObserver: Any?
-    @State private var endObserver: NSObjectProtocol?
 
     private let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -77,11 +251,11 @@ struct PlayerScreenView: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .topTrailing) {
-                NativeVideoPlayer(player: player)
+                NativeVideoPlayer(player: controller.player)
                     .aspectRatio(16 / 9, contentMode: .fit)
                     .background(Color.black)
 
-                if isPlayingOffline {
+                if controller.isPlayingOffline {
                     Label("離線播放", systemImage: "checkmark.icloud.fill")
                         .font(.caption2.bold())
                         .padding(.horizontal, 8)
@@ -118,21 +292,18 @@ struct PlayerScreenView: View {
                 Menu {
                     ForEach(rates, id: \.self) { rate in
                         Button {
-                            playbackRate = rate
-                            if player.timeControlStatus == .playing {
-                                player.rate = rate
-                            }
+                            controller.setRate(rate)
                         } label: {
                             HStack {
                                 Text(String(format: "%.2gx", rate))
-                                if playbackRate == rate {
+                                if controller.playbackRate == rate {
                                     Image(systemName: "checkmark")
                                 }
                             }
                         }
                     }
                 } label: {
-                    Label(String(format: "%.2gx", playbackRate), systemImage: "speedometer")
+                    Label(String(format: "%.2gx", controller.playbackRate), systemImage: "speedometer")
                         .font(.subheadline.monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -150,8 +321,8 @@ struct PlayerScreenView: View {
 
             Divider()
 
-            if !statusText.isEmpty {
-                Text(statusText)
+            if !controller.statusText.isEmpty {
+                Text(controller.statusText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 6)
@@ -211,11 +382,11 @@ struct PlayerScreenView: View {
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            loadCurrentMedia()
+            loadCurrentEpisode()
         }
         .onDisappear {
-            saveProgress()
-            cleanupPlayer()
+            // Only save progress here; do NOT pause/clear player because entering fullscreen triggers onDisappear!
+            controller.saveProgress()
         }
     }
 
@@ -255,123 +426,21 @@ struct PlayerScreenView: View {
 
     private func playEpisode(at index: Int) {
         guard let group = group, index >= 0, index < group.episodes.count else { return }
-        saveProgress()
+        controller.saveProgress()
         currentEpisodeIndex = index
-        loadCurrentMedia()
+        loadCurrentEpisode()
     }
 
-    private func loadCurrentMedia() {
-        cleanupObservers()
-        statusText = ""
-
-        var assetURL: URL?
-        var resumeSeconds: Double = 0
-
-        if let offline = offlineDownload, let localURL = offline.resolveLocalURL() {
-            assetURL = localURL
-            isPlayingOffline = true
-        } else if let ep = currentEpisode {
-            if let localItem = downloadManager.completedDownload(for: ep.url),
-               let localURL = localItem.resolveLocalURL() {
-                assetURL = localURL
-                isPlayingOffline = true
-            } else if let remoteURL = URL(string: ep.url) {
-                assetURL = remoteURL
-                isPlayingOffline = false
-            }
-
-            if let video = video,
-               let history = historyManager.entry(for: video.id),
-               history.episodeIndex == currentEpisodeIndex,
-               history.positionSeconds > 5 {
-                resumeSeconds = history.positionSeconds
-            }
-        }
-
-        guard let finalURL = assetURL else {
-            statusText = "無法載入影片網址，請嘗試切換其他線路"
-            return
-        }
-
-        let asset: AVURLAsset
-        if isPlayingOffline {
-            asset = AVURLAsset(url: finalURL)
-        } else {
-            asset = AVURLAsset(url: finalURL, options: [
-                "AVURLAssetHTTPHeaderFieldsKey": [
-                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
-                ]
-            ])
-        }
-
-        let item = AVPlayerItem(asset: asset)
-        player.replaceCurrentItem(with: item)
-
-        if resumeSeconds > 0 {
-            let target = CMTime(seconds: resumeSeconds, preferredTimescale: 600)
-            player.seek(to: target)
-            statusText = "已自動續播上次進度 \(WatchHistoryItem.formatTime(resumeSeconds))"
-        }
-
-        player.play()
-        player.rate = playbackRate
-
-        // Save watch progress every 5 seconds
-        let interval = CMTime(seconds: 5, preferredTimescale: 1)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { _ in
-            Task { @MainActor in
-                self.saveProgress()
-            }
-        }
-
-        // Auto-play next episode when current ends
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { _ in
-            Task { @MainActor in
-                if let group = self.group, self.currentEpisodeIndex + 1 < group.episodes.count {
-                    self.playEpisode(at: self.currentEpisodeIndex + 1)
-                }
-            }
-        }
-    }
-
-    private func saveProgress() {
-        guard let video = video,
-              let group = group,
-              let ep = currentEpisode,
-              let currentItem = player.currentItem else {
-            return
-        }
-        let pos = CMTimeGetSeconds(player.currentTime())
-        let dur = CMTimeGetSeconds(currentItem.duration)
-        guard pos.isFinite && pos > 1 else { return }
-        historyManager.record(
+    private func loadCurrentEpisode() {
+        controller.loadIfNeeded(
             video: video,
-            groupName: group.name,
+            group: group,
             episodeIndex: currentEpisodeIndex,
-            episodeTitle: ep.title,
-            positionSeconds: pos,
-            durationSeconds: dur.isFinite ? dur : 0
-        )
-    }
-
-    private func cleanupObservers() {
-        if let observer = timeObserver {
-            player.removeTimeObserver(observer)
-            timeObserver = nil
+            offlineDownload: offlineDownload
+        ) {
+            if let group = self.group, self.currentEpisodeIndex + 1 < group.episodes.count {
+                self.playEpisode(at: self.currentEpisodeIndex + 1)
+            }
         }
-        if let endObserver = endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
-        }
-    }
-
-    private func cleanupPlayer() {
-        cleanupObservers()
-        player.pause()
-        player.replaceCurrentItem(with: nil)
     }
 }
