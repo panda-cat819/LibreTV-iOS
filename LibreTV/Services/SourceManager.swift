@@ -21,60 +21,245 @@ final class SourceManager: ObservableObject {
         static let liveSources = "pandatv_live_sources_v1"
         static let subscriptions = "libretv_subscriptions_v1"
         static let filterAdult = "libretv_filter_adult_v1"
-        static let seededDefaultsV12 = "pandatv_seeded_defaults_v1_2"
+        static let seededDefaultsV13 = "pandatv_seeded_defaults_v1_3"
     }
 
+    /// Pinned Top 4 first (牛牛资源, 无尽资源, 爱奇艺资源, 魔都动漫), followed by deduplicated & consolidated sources.
     static let defaultVODSources: [VideoSource] = [
-        VideoSource(name: "红牛资源", apiURL: "https://www.hongniuzy2.com/api.php/provide/vod"),
-        VideoSource(name: "红牛资源(hls)", apiURL: "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8"),
-        VideoSource(name: "极速资源", apiURL: "https://jszyapi.com/api.php/provide/vod"),
-        VideoSource(name: "虎牙资源", apiURL: "https://www.huyaapi.com/api.php/provide/vod"),
-        VideoSource(name: "无尽资源", apiURL: "https://api.wujinapi.com/api.php/provide/vod"),
-        VideoSource(name: "无尽资源(镜像)", apiURL: "https://api.wujinapi.me/api.php/provide/vod"),
-        VideoSource(name: "最大资源", apiURL: "http://api.zuidapi.com/api.php/provide/vod"),
-        VideoSource(name: "最大资源(镜像)", apiURL: "http://zuidazy.me/api.php/provide/vod"),
-        VideoSource(name: "豪华资源", apiURL: "https://hhzyapi.com/api.php/provide/vod"),
-        VideoSource(name: "光速资源", apiURL: "https://api.guangsuapi.com/api.php/provide/vod"),
-        VideoSource(name: "光速资源(hls)", apiURL: "http://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8"),
-        VideoSource(name: "金鹰点播", apiURL: "https://jyzyapi.com/provide/vod/from/jinyingyun/at/json"),
-        VideoSource(name: "金鹰资源(hls)", apiURL: "http://jyzyapi.com/provide/vod/from/jinyingm3u8"),
+        // --- Pinned Top 4 ---
+        VideoSource(
+            name: "牛牛资源",
+            apiURL: "https://api.niuniuzy.me/api.php/provide/vod"
+        ),
+        VideoSource(
+            name: "无尽资源",
+            apiURL: "https://api.wujinapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://api.wujinapi.net/api.php/provide/vod",
+                "https://api.wujinapi.me/api.php/provide/vod",
+                "https://api.wujinapi.cc/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "爱奇艺资源",
+            apiURL: "https://iqiyizyapi.com/api.php/provide/vod"
+        ),
+        VideoSource(
+            name: "魔都动漫",
+            apiURL: "https://caiji.moduapi.cc/api.php/provide/vod/from/mdm3u8"
+        ),
+
+        // --- Consolidated General VOD Sources ---
+        VideoSource(
+            name: "红牛资源",
+            apiURL: "https://www.hongniuzy2.com/api.php/provide/vod",
+            backupURLs: [
+                "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8",
+                "https://www.hongniuzy3.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "非凡资源",
+            apiURL: "https://api.ffzyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://ffzy5.tv/api.php/provide/vod",
+                "http://ffzy1.tv/api.php/provide/vod",
+                "https://cj.ffzyapi.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "量子资源",
+            apiURL: "https://cj.lziapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://lzizy8.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "暴风资源",
+            apiURL: "https://bfzyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://bfzy2.tv/api.php/provide/vod",
+                "https://app.bfzyapi.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "魔都资源",
+            apiURL: "https://www.mdzyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://mdzyapi.com/api.php/provide/vod",
+                "https://caiji.moduapi.cc/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "最大资源",
+            apiURL: "https://api.zuidapi.com/api.php/provide/vod",
+            backupURLs: [
+                "http://zuidazy.me/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "光速资源",
+            apiURL: "https://api.guangsuapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8"
+            ]
+        ),
+        VideoSource(
+            name: "极速资源",
+            apiURL: "https://jszyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "http://www.jisuziyuan.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "虎牙资源",
+            apiURL: "https://www.huyaapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://www.huyaapi.com/api.php/provide/vod/from/hym3u8",
+                "https://huyazy.net/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "豪华资源",
+            apiURL: "https://hhzyapi.com/api.php/provide/vod"
+        ),
+        VideoSource(
+            name: "金鹰资源",
+            apiURL: "https://jyzyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://jinyingzy.com/api.php/provide/vod",
+                "https://jyzyapi.com/provide/vod",
+                "https://jyzyapi.com/provide/vod/from/jinyingm3u8/at/json",
+                "https://jyzyapi.com/provide/vod/from/jinyingyun/at/json"
+            ]
+        ),
+        VideoSource(
+            name: "360资源",
+            apiURL: "https://360zy.com/api.php/provide/vod",
+            backupURLs: [
+                "https://360zyzz.com/api.php/provide/vod",
+                "https://360zy.com/api.php/seaxml/vod"
+            ]
+        ),
+        VideoSource(
+            name: "U酷影视",
+            apiURL: "https://api.ukuapi88.com/api.php/provide/vod",
+            backupURLs: [
+                "https://api.ukuapi88.com/api.php/provide/vod/from/ukm3u8"
+            ]
+        ),
+        VideoSource(
+            name: "ikun资源",
+            apiURL: "https://ikunzyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "https://ikunzyapi.com/api.php/provide/vod/from/ikm3u8/at/json"
+            ]
+        ),
+        VideoSource(
+            name: "电影天堂",
+            apiURL: "http://caiji.dyttzyapi.com/api.php/provide/vod",
+            backupURLs: [
+                "http://dyttzy5.tv/api.php/provide/vod",
+                "http://caiji.dyttzyapi.com/api.php/provide/vod/from/dyttm3u8/at/json"
+            ]
+        ),
+        VideoSource(
+            name: "速播资源",
+            apiURL: "https://subocaiji.com/api.php/provide/vod",
+            backupURLs: [
+                "https://subocj.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "新浪资源",
+            apiURL: "http://api.xinlangapi.com/xinlangapi.php/provide/vod",
+            backupURLs: [
+                "https://api.xinlangapi.com/xinlangapi.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "天涯资源",
+            apiURL: "https://tyyszy.com/api.php/provide/vod",
+            backupURLs: [
+                "https://tyyszyapi.com/api.php/provide/vod"
+            ]
+        ),
+        VideoSource(
+            name: "母鸡资源",
+            apiURL: "https://mujiziyuan.com/api.php/provide/vod",
+            backupURLs: [
+                "https://mujiziyuan00.com/api.php/provide/vod",
+                "https://mujiziyuan01.com/api.php/provide/vod"
+            ]
+        ),
         VideoSource(name: "茅台资源", apiURL: "https://caiji.maotaizy.cc/api.php/provide/vod"),
         VideoSource(name: "猫眼资源", apiURL: "https://api.maoyanapi.top/api.php/provide/vod"),
-        VideoSource(name: "非凡资源", apiURL: "https://api.ffzyapi.com/api.php/provide/vod"),
-        VideoSource(name: "爱奇艺资源", apiURL: "https://iqiyizyapi.com/api.php/provide/vod"),
-        VideoSource(name: "魔都资源", apiURL: "https://www.mdzyapi.com/api.php/provide/vod"),
-        VideoSource(name: "魔都资源(b)", apiURL: "https://mdzyapi.com/api.php/provide/vod"),
-        VideoSource(name: "魔都资源(c)", apiURL: "https://caiji.moduapi.cc/api.php/provide/vod"),
-        VideoSource(name: "魔都动漫", apiURL: "https://caiji.moduapi.cc/api.php/provide/vod/from/mdm3u8"),
-        VideoSource(name: "360资源", apiURL: "https://360zy.com/api.php/provide/vod"),
-        VideoSource(name: "360资源(镜像)", apiURL: "https://360zyzz.com/api.php/provide/vod"),
-        VideoSource(name: "U酷影视", apiURL: "https://api.ukuapi88.com/api.php/provide/vod"),
         VideoSource(name: "百度云资源", apiURL: "https://api.apibdzy.com/api.php/provide/vod"),
-        VideoSource(name: "母鸡资源", apiURL: "https://mujiziyuan00.com/api.php/provide/vod"),
-        VideoSource(name: "母鸡资源(镜像)", apiURL: "https://mujiziyuan01.com/api.php/provide/vod"),
-        VideoSource(name: "母鸡资源(主站)", apiURL: "https://mujiziyuan.com/api.php/provide/vod"),
-        VideoSource(name: "牛牛资源", apiURL: "https://api.niuniuzy.me/api.php/provide/vod"),
         VideoSource(name: "鸭鸭资源", apiURL: "https://cj.yayazy.net/api.php/provide/vod"),
         VideoSource(name: "闪电资源", apiURL: "https://sdzyapi.com/api.php/provide/vod"),
-        VideoSource(name: "天涯资源", apiURL: "https://tyyszy.com/api.php/provide/vod"),
-        VideoSource(name: "天涯资源②", apiURL: "https://tyyszyapi.com/api.php/provide/vod"),
-        VideoSource(name: "非凡资源②", apiURL: "https://ffzy5.tv/api.php/provide/vod"),
-        VideoSource(name: "红牛资源③", apiURL: "https://www.hongniuzy3.com/api.php/provide/vod"),
-        VideoSource(name: "金鹰点播②", apiURL: "https://jinyingzy.com/api.php/provide/vod"),
-        VideoSource(name: "金鹰点播③", apiURL: "https://jyzyapi.com/provide/vod"),
-        VideoSource(name: "无尽资源②", apiURL: "https://api.wujinapi.cc/api.php/provide/vod"),
-        VideoSource(name: "无尽资源③", apiURL: "https://api.wujinapi.net/api.php/provide/vod")
+        VideoSource(name: "如意资源", apiURL: "http://cj.rycjapi.com/api.php/provide/vod"),
+        VideoSource(
+            name: "优质资源",
+            apiURL: "https://api.yyzy-tv.vip/inc/apijson.php",
+            backupURLs: [
+                "https://api.1080zyku.com/inc/api_mac10.php"
+            ]
+        ),
+        VideoSource(name: "高清资源", apiURL: "https://api.yzzy-api.com/inc/apijson.php"),
+        VideoSource(name: "巨量资源", apiURL: "https://api.juliang.live/api/provide/vod"),
+        VideoSource(name: "厂长资源", apiURL: "https://api.changzhang.tv/api.php/provide/vod"),
+        VideoSource(name: "奇乐影视", apiURL: "https://www.qlys.cc/api.php/provide/vod"),
+        VideoSource(name: "极剧资源", apiURL: "http://caiji.jjzyapi.com/api.php/provide/vod"),
+        VideoSource(name: "嘀嘀影视", apiURL: "https://dd.jzcbed.xyz/api.php/provide/vod"),
+
+        // --- Adult-tagged Sources (hidden while Adult Content Filter is enabled) ---
+        VideoSource(name: "辣椒资源", apiURL: "http://apilj.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "鲨鱼资源", apiURL: "https://shayuapi.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "155资源", apiURL: "https://155api.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "蕃茄资源", apiURL: "https://fqzy.me/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "精品资源", apiURL: "https://www.jingpinx.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "玉兔资源", apiURL: "https://apiyutu.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "lsb资源", apiURL: "https://apilsbzy1.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "秒播资源", apiURL: "https://api.zeqaht.com/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "滴滴资源", apiURL: "https://api.ddapi.cc/api.php/provide/vod", isAdult: true, isEnabled: false),
+        VideoSource(name: "乐播资源", apiURL: "https://lbapi9.com/api.php/provide/vod", isAdult: true, isEnabled: false)
     ]
 
     static let defaultLiveSources: [LiveSource] = [
+        LiveSource(name: "聚合直播（每日自动更新）", url: "https://raw.githubusercontent.com/erxuw196/libretv-sources/main/live/merged.m3u"),
+        LiveSource(name: "YueChan · 港澳台海外", url: "https://cdn.jsdelivr.net/gh/YueChan/Live@main/GNTV.m3u"),
         LiveSource(name: "Guovin · 国内IPv4", url: "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/ipv4/result.m3u"),
         LiveSource(name: "Guovin · 全量(含IPv6)", url: "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u"),
         LiveSource(name: "suxuang · 国内IPv4", url: "https://cdn.jsdelivr.net/gh/suxuang/myIPTV@main/ipv4.m3u"),
-        LiveSource(name: "YueChan · 港澳台海外", url: "https://cdn.jsdelivr.net/gh/YueChan/Live@main/GNTV.m3u"),
         LiveSource(name: "aptv · 综合直播", url: "https://cdn.jsdelivr.net/gh/Kimentanm/aptv@master/m3u/iptv.m3u"),
-        LiveSource(name: "IPTV-org · 中国大陆", url: "https://iptv-org.github.io/iptv/countries/cn.m3u"),
+        LiveSource(name: "裤佬直播", url: "https://iptv.445569.xyz/live.m3u"),
+        LiveSource(name: "mzky checklist", url: "https://raw.githubusercontent.com/mzky/checklist/refs/heads/master/itvlist.m3u"),
+        LiveSource(name: "YanG 集合", url: "https://iptv.yang-1989.xyz/playlist.m3u"),
+        LiveSource(name: "虎牙一起看", url: "https://cdn.jsdelivr.net/gh/Kimentanm/aptv@refs/heads/master/m3u/yqk.m3u"),
+        LiveSource(name: "斗鱼一起看", url: "https://sub.ottiptv.cc/douyuyqk.m3u"),
+        LiveSource(name: "B站直播", url: "https://sub.ottiptv.cc/bililive.m3u"),
+        LiveSource(name: "YY轮播", url: "https://sub.ottiptv.cc/yylunbo.m3u"),
+        LiveSource(name: "咪咕TV", url: "https://eastscreen.tv/iptvlist.php?token=N1pcBwAGHwkCAx8OTFhABgEFAA"),
+        LiveSource(name: "综合直播1线", url: "http://193.123.86.190:14888/TV/iptv.php"),
+        LiveSource(name: "PPV体育", url: "https://jsnzkpg4.pages.dev/https://www.korice.eu.org/ppv_m3u.php"),
+        LiveSource(name: "世界杯", url: "https://ztha.top/TVBox/lib/fwc.m3u"),
+        LiveSource(name: "广播电台", url: "https://cdn.jsdelivr.net/gh/Kimentanm/aptv@master/m3u/radio.m3u"),
         LiveSource(name: "fanmingming · IPv6专用", url: "https://cdn.jsdelivr.net/gh/fanmingming/live@main/tv/m3u/ipv6.m3u"),
-        LiveSource(name: "zbds · IPv4备用(txt)", url: "https://live.zbds.top/tv/iptv4.txt")
+        LiveSource(name: "zbds · IPv4备用(txt)", url: "https://live.zbds.top/tv/iptv4.txt"),
+        LiveSource(name: "iptv-org 香港", url: "https://iptv-org.github.io/iptv/countries/hk.m3u"),
+        LiveSource(name: "iptv-org 台湾", url: "https://iptv-org.github.io/iptv/countries/tw.m3u"),
+        LiveSource(name: "iptv-org 中国", url: "https://iptv-org.github.io/iptv/countries/cn.m3u"),
+        LiveSource(name: "iptv-org 中文", url: "https://iptv-org.github.io/iptv/languages/zho.m3u"),
+        LiveSource(name: "iptv-org 日本", url: "https://iptv-org.github.io/iptv/countries/jp.m3u"),
+        LiveSource(name: "iptv-org 韩国", url: "https://iptv-org.github.io/iptv/countries/kr.m3u"),
+        LiveSource(name: "iptv-org 美国", url: "https://iptv-org.github.io/iptv/countries/us.m3u"),
+        LiveSource(name: "iptv-org 德国", url: "https://iptv-org.github.io/iptv/countries/de.m3u"),
+        LiveSource(name: "iptv-org 法国", url: "https://iptv-org.github.io/iptv/countries/fr.m3u"),
+        LiveSource(name: "iptv-org 加拿大", url: "https://iptv-org.github.io/iptv/countries/ca.m3u"),
+        LiveSource(name: "iptv-org 澳大利亚", url: "https://iptv-org.github.io/iptv/countries/au.m3u"),
+        LiveSource(name: "iptv-org 俄罗斯", url: "https://iptv-org.github.io/iptv/countries/ru.m3u"),
+        LiveSource(name: "裤佬 Twitch", url: "https://twitch.445569.xyz/live.m3u"),
+        LiveSource(name: "裤佬 TikTok", url: "https://tiktok.445569.xyz/live.m3u")
     ]
 
     var activeSources: [VideoSource] {
@@ -96,18 +281,27 @@ final class SourceManager: ObservableObject {
     }
 
     func seedDefaultsIfNeeded() {
-        guard !UserDefaults.standard.bool(forKey: Keys.seededDefaultsV12) else { return }
+        guard !UserDefaults.standard.bool(forKey: Keys.seededDefaultsV13) else { return }
         restoreDefaultSources()
-        UserDefaults.standard.set(true, forKey: Keys.seededDefaultsV12)
+        UserDefaults.standard.set(true, forKey: Keys.seededDefaultsV13)
     }
 
+    /// Replaces preset entries with the clean consolidated & pinned v1.3 list while preserving custom user sources.
     func restoreDefaultSources() {
-        mergeSources(Self.defaultVODSources)
-        mergeLiveSources(Self.defaultLiveSources)
+        let allPresetURLs = Set(Self.defaultVODSources.flatMap { $0.allCandidateURLs.map(Self.canonicalURLKey) })
+        let customVOD = sources.filter { !allPresetURLs.contains(Self.canonicalURLKey($0.apiURL)) }
+        sources = Self.defaultVODSources + customVOD
+
+        let allPresetLiveURLs = Set(Self.defaultLiveSources.map { Self.canonicalURLKey($0.url) })
+        let customLive = liveSources.filter { !allPresetLiveURLs.contains(Self.canonicalURLKey($0.url)) }
+        liveSources = Self.defaultLiveSources + customLive
+
+        save()
     }
 
     func addSource(_ source: VideoSource) {
-        if let idx = sources.firstIndex(where: { $0.apiURL == source.apiURL }) {
+        let key = Self.canonicalURLKey(source.apiURL)
+        if let idx = sources.firstIndex(where: { Self.canonicalURLKey($0.apiURL) == key }) {
             sources[idx].name = source.name
             sources[idx].detailURL = source.detailURL
             sources[idx].isAdult = source.isAdult
@@ -259,23 +453,28 @@ final class SourceManager: ObservableObject {
     }
 
     private func mergeSources(_ newSources: [VideoSource]) {
-        var existingURLs = Set(sources.map { $0.apiURL })
+        var existingKeys = Set(sources.flatMap { $0.allCandidateURLs.map(Self.canonicalURLKey) })
         for item in newSources {
-            if existingURLs.insert(item.apiURL).inserted {
+            let key = Self.canonicalURLKey(item.apiURL)
+            if existingKeys.insert(key).inserted {
                 sources.append(item)
             }
         }
         save()
     }
 
-    private func mergeLiveSources(_ newSources: [LiveSource]) {
-        var existingURLs = Set(liveSources.map { $0.url })
-        for item in newSources {
-            if existingURLs.insert(item.url).inserted {
-                liveSources.append(item)
-            }
+    private static func canonicalURLKey(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let q = s.firstIndex(of: "?") {
+            s = String(s[..<q])
         }
-        save()
+        s = s.replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .replacingOccurrences(of: "//", with: "/")
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
     }
 
     private func load() {

@@ -4,6 +4,7 @@ struct VideoSource: Identifiable, Codable, Hashable {
     var id: String
     var name: String
     var apiURL: String
+    var backupURLs: [String]
     var detailURL: String?
     var isAdult: Bool
     var isEnabled: Bool
@@ -13,6 +14,7 @@ struct VideoSource: Identifiable, Codable, Hashable {
         id: String = UUID().uuidString,
         name: String,
         apiURL: String,
+        backupURLs: [String] = [],
         detailURL: String? = nil,
         isAdult: Bool = false,
         isEnabled: Bool = true,
@@ -21,10 +23,27 @@ struct VideoSource: Identifiable, Codable, Hashable {
         self.id = id
         self.name = name
         self.apiURL = Self.normalizeURL(apiURL)
+        self.backupURLs = backupURLs.map { Self.normalizeURL($0) }
         self.detailURL = detailURL.map { Self.normalizeURL($0) }
         self.isAdult = isAdult
         self.isEnabled = isEnabled
         self.subscriptionID = subscriptionID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.name = try c.decode(String.self, forKey: .name)
+        self.apiURL = try c.decode(String.self, forKey: .apiURL)
+        self.backupURLs = try c.decodeIfPresent([String].self, forKey: .backupURLs) ?? []
+        self.detailURL = try c.decodeIfPresent(String.self, forKey: .detailURL)
+        self.isAdult = try c.decodeIfPresent(Bool.self, forKey: .isAdult) ?? false
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.subscriptionID = try c.decodeIfPresent(String.self, forKey: .subscriptionID)
+    }
+
+    var allCandidateURLs: [String] {
+        [apiURL] + backupURLs
     }
 
     static func normalizeURL(_ raw: String) -> String {

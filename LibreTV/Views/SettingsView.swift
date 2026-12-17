@@ -135,7 +135,7 @@ struct SettingsView: View {
 
                     Button {
                         sourceManager.restoreDefaultSources()
-                        showBanner("已恢復內建預設片源（39 個點播源 + 8 個直播源）")
+                        showBanner("已恢復內建預設片源（整合點播源 + 34 個直播源）")
                     } label: {
                         Label("恢復內建預設片源", systemImage: "arrow.counterclockwise.circle")
                     }
@@ -159,7 +159,7 @@ struct SettingsView: View {
                 }
 
                 Section("關於 PandaTV") {
-                    LabeledContent("版本", value: "1.2.0")
+                    LabeledContent("版本", value: "1.3.0")
                     LabeledContent("離線影片佔用", value: downloadManager.formattedTotalStorage)
                     Text("PandaTV 為開源獨立客戶端（基於 LibreTV 生態），不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
                         .font(.caption2)
@@ -189,6 +189,15 @@ struct SettingsView: View {
                 HStack(spacing: 6) {
                     Text(source.name)
                         .font(.subheadline.weight(.medium))
+                    if !source.backupURLs.isEmpty {
+                        Text("+\(source.backupURLs.count) 備用")
+                            .font(.caption2)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.15))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(Capsule())
+                    }
                     if source.isAdult {
                         Text("18+")
                             .font(.caption2.bold())

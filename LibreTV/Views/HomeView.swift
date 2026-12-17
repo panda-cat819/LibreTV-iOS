@@ -8,6 +8,7 @@ struct HomeView: View {
 
     @State private var selectedSourceID: String?
     @State private var selectedCategory: ExploreCategory = .latest
+    @State private var selectedSort: ExploreSortOrder = .latest
     @State private var videos: [VideoItem] = []
     @State private var currentPage = 1
     @State private var isLoading = false
@@ -25,7 +26,7 @@ struct HomeView: View {
     }
 
     private var loadTaskKey: String {
-        "\(selectedSource?.id ?? "none")_\(selectedCategory.rawValue)"
+        "\(selectedSource?.id ?? "none")_\(selectedCategory.rawValue)_\(selectedSort.rawValue)"
     }
 
     var body: some View {
@@ -174,7 +175,7 @@ struct HomeView: View {
 
     private var exploreFeedSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Category pills: 最新上架 / 電影 / 電視劇 / 動漫
+            // Category pills: 最新上架 / 電影 / 電視劇 / 綜藝 / 動漫
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(ExploreCategory.allCases) { category in
@@ -198,8 +199,35 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
             }
 
+            // Sort bar: 最近更新 / 最熱門
+            HStack(spacing: 8) {
+                ForEach(ExploreSortOrder.allCases) { order in
+                    let isSelected = selectedSort == order
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            selectedSort = order
+                        }
+                    } label: {
+                        Label(order.rawValue, systemImage: order.systemImage)
+                            .font(.caption.weight(isSelected ? .bold : .regular))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                            .overlay(
+                                Capsule()
+                                    .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color(.separator), lineWidth: 1)
+                            )
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+
             if isLoading && videos.isEmpty {
-                ProgressView("載入「\(selectedCategory.rawValue)」中…")
+                ProgressView("載入「\(selectedCategory.rawValue) · \(selectedSort.rawValue)」中…")
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else if let error = errorMessage, videos.isEmpty {
                 VStack(spacing: 10) {
@@ -267,6 +295,7 @@ struct HomeView: View {
             videos = try await AppleCMSClient.shared.fetchByCategory(
                 source: source,
                 category: selectedCategory,
+                sort: selectedSort,
                 page: 1
             )
         } catch {
@@ -282,6 +311,7 @@ struct HomeView: View {
         if let batch = try? await AppleCMSClient.shared.fetchByCategory(
             source: source,
             category: selectedCategory,
+            sort: selectedSort,
             page: nextPage
         ), !batch.isEmpty {
             let existingIDs = Set(videos.map { $0.id })

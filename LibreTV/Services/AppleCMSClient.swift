@@ -27,6 +27,7 @@ enum ExploreCategory: String, CaseIterable, Identifiable {
     case latest = "最新上架"
     case movie = "電影"
     case drama = "電視劇"
+    case variety = "綜藝"
     case anime = "動漫"
 
     var id: String { rawValue }
@@ -36,7 +37,22 @@ enum ExploreCategory: String, CaseIterable, Identifiable {
         case .latest: return "sparkles"
         case .movie: return "film"
         case .drama: return "tv"
+        case .variety: return "music.mic"
         case .anime: return "wand.and.stars"
+        }
+    }
+}
+
+enum ExploreSortOrder: String, CaseIterable, Identifiable {
+    case latest = "最近更新"
+    case popular = "最熱門"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .latest: return "clock"
+        case .popular: return "flame.fill"
         }
     }
 }
@@ -78,6 +94,10 @@ private struct CMSVodItem: Decodable {
     let vod_content: String?
     let vod_play_from: String?
     let vod_play_url: String?
+    let vod_hits: FlexibleString?
+    let vod_hits_month: FlexibleString?
+    let vod_score: FlexibleString?
+    let vod_douban_score: FlexibleString?
 }
 
 enum AppleCMSError: LocalizedError {
@@ -112,33 +132,51 @@ final class AppleCMSClient {
     }
 
     func search(source: VideoSource, query: String, page: Int = 1) async throws -> [VideoItem] {
-        var components = URLComponents(string: source.apiURL)
-        var items = components?.queryItems ?? []
-        items.append(URLQueryItem(name: "ac", value: "detail"))
-        items.append(URLQueryItem(name: "wd", value: query))
-        items.append(URLQueryItem(name: "pg", value: String(page)))
-        components?.queryItems = items
-
-        guard let url = components?.url else {
-            throw AppleCMSError.invalidURL
+        var lastError: Error = AppleCMSError.invalidURL
+        for candidate in source.allCandidateURLs {
+            var components = URLComponents(string: candidate)
+            var items = components?.queryItems ?? []
+            items.append(URLQueryItem(name: "ac", value: "detail"))
+            items.append(URLQueryItem(name: "wd", value: query))
+            items.append(URLQueryItem(name: "pg", value: String(page)))
+            components?.queryItems = items
+            guard let url = components?.url else { continue }
+            do {
+                return try await fetchVideos(from: url, source: source)
+            } catch {
+                lastError = error
+            }
         }
-        return try await fetchVideos(from: url, source: source)
+        throw lastError
     }
 
-    func fetchLatest(source: VideoSource, page: Int = 1, typeID: String? = nil) async throws -> [VideoItem] {
-        var components = URLComponents(string: source.apiURL)
-        var items = components?.queryItems ?? []
-        items.append(URLQueryItem(name: "ac", value: "detail"))
-        items.append(URLQueryItem(name: "pg", value: String(page)))
-        if let typeID = typeID, !typeID.isEmpty {
-            items.append(URLQueryItem(name: "t", value: typeID))
+    func fetchLatest(
+        source: VideoSource,
+        page: Int = 1,
+        typeID: String? = nil,
+        sort: ExploreSortOrder = .latest
+    ) async throws -> [VideoItem] {
+        var lastError: Error = AppleCMSError.invalidURL
+        for candidate in source.allCandidateURLs {
+            var components = URLComponents(string: candidate)
+            var items = components?.queryItems ?? []
+            items.append(URLQueryItem(name: "ac", value: "detail"))
+            items.append(URLQueryItem(name: "pg", value: String(page)))
+            if let typeID = typeID, !typeID.isEmpty {
+                items.append(URLQueryItem(name: "t", value: typeID))
+            }
+            if sort == .popular {
+                items.append(URLQueryItem(name: "by", value: "hits"))
+            }
+            components?.queryItems = items
+            guard let url = components?.url else { continue }
+            do {
+                return try await fetchVideos(from: url, source: source)
+            } catch {
+                lastError = error
+            }
         }
-        components?.queryItems = items
-
-        guard let url = components?.url else {
-            throw AppleCMSError.invalidURL
-        }
-        return try await fetchVideos(from: url, source: source)
+        throw lastError
     }
 
     /// Fetches and caches the Apple CMS category table (`?ac=list`).
@@ -146,52 +184,88 @@ final class AppleCMSClient {
         if let cached = categoryCache[source.id], !cached.isEmpty {
             return cached
         }
-        var components = URLComponents(string: source.apiURL)
-        var items = components?.queryItems ?? []
-        items.append(URLQueryItem(name: "ac", value: "list"))
-        items.append(URLQueryItem(name: "pg", value: "1"))
-        components?.queryItems = items
-
-        guard let url = components?.url else {
-            throw AppleCMSError.invalidURL
+        var lastError: Error = AppleCMSError.invalidURL
+        for candidate in source.allCandidateURLs {
+            var components = URLComponents(string: candidate)
+            var items = components?.queryItems ?? []
+            items.append(URLQueryItem(name: "ac", value: "list"))
+            items.append(URLQueryItem(name: "pg", value: "1"))
+            components?.queryItems = items
+            guard let url = components?.url else { continue }
+            do {
+                let (data, response) = try await session.data(from: url)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw AppleCMSError.httpError(http.statusCode)
+                }
+                guard let decoded = try? JSONDecoder().decode(CMSResponse.self, from: data) else {
+                    throw AppleCMSError.decodingFailed
+                }
+                let parsed: [CMSCategory] = (decoded.classes ?? []).compactMap { raw in
+                    let name = (raw.type_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !raw.type_id.value.isEmpty, !name.isEmpty else { return nil }
+                    return CMSCategory(
+                        id: raw.type_id.value,
+                        parentID: raw.type_pid?.value ?? "0",
+                        name: name
+                    )
+                }
+                if !parsed.isEmpty {
+                    categoryCache[source.id] = parsed
+                    return parsed
+                }
+            } catch {
+                lastError = error
+            }
         }
-        let (data, response) = try await session.data(from: url)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw AppleCMSError.httpError(http.statusCode)
-        }
-        guard let decoded = try? JSONDecoder().decode(CMSResponse.self, from: data) else {
-            throw AppleCMSError.decodingFailed
-        }
-        let parsed: [CMSCategory] = (decoded.classes ?? []).compactMap { raw in
-            let name = (raw.type_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !raw.type_id.value.isEmpty, !name.isEmpty else { return nil }
-            return CMSCategory(
-                id: raw.type_id.value,
-                parentID: raw.type_pid?.value ?? "0",
-                name: name
-            )
-        }
-        categoryCache[source.id] = parsed
-        return parsed
+        throw lastError
     }
 
-    /// Fetches videos for ExploreCategory (最新上架 / 電影 / 電視劇 / 動漫) with smart Apple CMS type_id matching.
-    func fetchByCategory(source: VideoSource, category: ExploreCategory, page: Int = 1) async throws -> [VideoItem] {
+    /// Fetches videos for ExploreCategory + ExploreSortOrder (最近更新 / 最熱門).
+    func fetchByCategory(
+        source: VideoSource,
+        category: ExploreCategory,
+        sort: ExploreSortOrder = .latest,
+        page: Int = 1
+    ) async throws -> [VideoItem] {
+        let fetched: [VideoItem]
         if category == .latest {
-            return try await fetchLatest(source: source, page: page)
+            fetched = try await fetchLatest(source: source, page: page, sort: sort)
+        } else {
+            fetched = try await fetchFilteredCategory(source: source, category: category, sort: sort, page: page)
         }
 
+        if sort == .popular {
+            // Sort by hits & score descending so Popular always works even if a CMS ignores `by=hits`
+            return fetched.sorted { lhs, rhs in
+                if lhs.hits != rhs.hits {
+                    return lhs.hits > rhs.hits
+                }
+                if lhs.score != rhs.score {
+                    return lhs.score > rhs.score
+                }
+                return (lhs.year ?? "") > (rhs.year ?? "")
+            }
+        }
+        return fetched
+    }
+
+    private func fetchFilteredCategory(
+        source: VideoSource,
+        category: ExploreCategory,
+        sort: ExploreSortOrder,
+        page: Int
+    ) async throws -> [VideoItem] {
         let allCategories = (try? await fetchCategories(source: source)) ?? []
         let matched = matchCategories(allCategories, for: category)
 
         // 1. Try top-level parent category first (if available)
         if let parent = matched.first(where: { $0.parentID == "0" || $0.parentID.isEmpty }) {
-            if let videos = try? await fetchLatest(source: source, page: page, typeID: parent.id), !videos.isEmpty {
+            if let videos = try? await fetchLatest(source: source, page: page, typeID: parent.id, sort: sort), !videos.isEmpty {
                 return videos
             }
         }
 
-        // 2. Fallback: query up to 3 matching subcategories in parallel (many CMS sites only store items in leaf categories)
+        // 2. Fallback: query up to 3 matching subcategories in parallel
         let subCandidates = matched.filter { $0.parentID != "0" && !$0.parentID.isEmpty }
         let targetIDs = Array((subCandidates.isEmpty ? matched : subCandidates).prefix(3)).map { $0.id }
 
@@ -199,7 +273,7 @@ final class AppleCMSClient {
             let combined: [VideoItem] = await withTaskGroup(of: [VideoItem].self) { group in
                 for tid in targetIDs {
                     group.addTask {
-                        (try? await self.fetchLatest(source: source, page: page, typeID: tid)) ?? []
+                        (try? await self.fetchLatest(source: source, page: page, typeID: tid, sort: sort)) ?? []
                     }
                 }
                 var seen = Set<String>()
@@ -217,7 +291,7 @@ final class AppleCMSClient {
         }
 
         // 3. Final fallback: filter latest feed by category name
-        let fallback = try await fetchLatest(source: source, page: page)
+        let fallback = try await fetchLatest(source: source, page: page, sort: sort)
         let filtered = fallback.filter { item in
             matchesKeyword(item.category ?? "", for: category)
         }
@@ -246,6 +320,9 @@ final class AppleCMSClient {
         case .drama:
             let keys = ["连续剧", "連續劇", "电视剧", "電視劇", "国产剧", "國產劇", "大陆剧", "大陸劇", "港台剧", "港台劇", "香港剧", "台湾剧", "日韩剧", "日韓劇", "欧美剧", "歐美劇", "海外剧", "海外劇", "韩剧", "韓劇", "美剧", "美劇", "日剧", "日劇", "台剧", "台劇", "泰剧", "泰劇", "短剧", "短劇", "剧集", "劇集"]
             return keys.contains { trimmed.contains($0) }
+        case .variety:
+            let keys = ["综艺", "綜藝", "大陆综艺", "大陸綜藝", "内地综艺", "港台综艺", "港台綜藝", "日韩综艺", "日韓綜藝", "欧美综艺", "歐美綜藝", "真人秀", "脱口秀", "脫口秀", "晚会", "晚會"]
+            return keys.contains { trimmed.contains($0) }
         case .anime:
             let keys = ["动漫", "動漫", "动画", "動畫", "番剧", "番劇", "国漫", "國漫", "日漫", "欧美动漫", "日本动漫", "国产动漫", "港台动漫", "海外动漫", "里番", "新番"]
             return keys.contains { trimmed.contains($0) }
@@ -253,16 +330,18 @@ final class AppleCMSClient {
     }
 
     func fetchDetail(source: VideoSource, vodID: String) async throws -> VideoItem? {
-        var components = URLComponents(string: source.apiURL)
-        var items = components?.queryItems ?? []
-        items.append(URLQueryItem(name: "ac", value: "detail"))
-        items.append(URLQueryItem(name: "ids", value: vodID))
-        components?.queryItems = items
-
-        guard let url = components?.url else {
-            throw AppleCMSError.invalidURL
+        for candidate in source.allCandidateURLs {
+            var components = URLComponents(string: candidate)
+            var items = components?.queryItems ?? []
+            items.append(URLQueryItem(name: "ac", value: "detail"))
+            items.append(URLQueryItem(name: "ids", value: vodID))
+            components?.queryItems = items
+            guard let url = components?.url else { continue }
+            if let item = try? await fetchVideos(from: url, source: source).first {
+                return item
+            }
         }
-        return try await fetchVideos(from: url, source: source).first
+        return nil
     }
 
     /// Parallel multi-source search; individual source failures are gracefully ignored.
@@ -288,25 +367,27 @@ final class AppleCMSClient {
         }
     }
 
-    /// Measures response latency in milliseconds for a given source; returns nil on failure.
+    /// Measures response latency in milliseconds for a given source; checks backup URLs if primary fails.
     func ping(source: VideoSource) async -> Int? {
-        var components = URLComponents(string: source.apiURL)
-        var items = components?.queryItems ?? []
-        items.append(URLQueryItem(name: "ac", value: "list"))
-        items.append(URLQueryItem(name: "pg", value: "1"))
-        components?.queryItems = items
-        guard let url = components?.url else { return nil }
+        for candidate in source.allCandidateURLs {
+            var components = URLComponents(string: candidate)
+            var items = components?.queryItems ?? []
+            items.append(URLQueryItem(name: "ac", value: "list"))
+            items.append(URLQueryItem(name: "pg", value: "1"))
+            components?.queryItems = items
+            guard let url = components?.url else { continue }
 
-        let start = Date()
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else {
-                return nil
+            let start = Date()
+            do {
+                let (data, response) = try await session.data(from: url)
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
+                    return Int(Date().timeIntervalSince(start) * 1000)
+                }
+            } catch {
+                continue
             }
-            return Int(Date().timeIntervalSince(start) * 1000)
-        } catch {
-            return nil
         }
+        return nil
     }
 
     private func fetchVideos(from url: URL, source: VideoSource) async throws -> [VideoItem] {
@@ -326,6 +407,8 @@ final class AppleCMSClient {
                 playFrom: item.vod_play_from ?? "",
                 playURL: item.vod_play_url ?? ""
             )
+            let hitsVal = Int(item.vod_hits?.value ?? "") ?? Int(item.vod_hits_month?.value ?? "") ?? 0
+            let scoreVal = Double(item.vod_douban_score?.value ?? "") ?? Double(item.vod_score?.value ?? "") ?? 0
             return VideoItem(
                 vodID: item.vod_id.value,
                 sourceID: source.id,
@@ -339,6 +422,8 @@ final class AppleCMSClient {
                 actors: Self.cleanOptionalString(item.vod_actor),
                 director: Self.cleanOptionalString(item.vod_director),
                 synopsis: Self.stripHTML(item.vod_content),
+                hits: hitsVal,
+                score: scoreVal,
                 playGroups: groups
             )
         }
@@ -389,7 +474,6 @@ final class AppleCMSClient {
             }
         }
 
-        // Prioritize direct HLS (.m3u8) / MP4 streams over web-embed links
         return groups.sorted { lhs, rhs in
             if lhs.isDirectPlayable != rhs.isDirectPlayable {
                 return lhs.isDirectPlayable

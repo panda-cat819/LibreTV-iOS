@@ -41,7 +41,62 @@ struct VideoItem: Identifiable, Codable, Hashable {
     let actors: String?
     let director: String?
     let synopsis: String?
+    var hits: Int = 0
+    var score: Double = 0
     var playGroups: [PlaySourceGroup]
+
+    init(
+        vodID: String,
+        sourceID: String,
+        sourceName: String,
+        title: String,
+        posterURL: String?,
+        remarks: String?,
+        year: String?,
+        area: String?,
+        category: String?,
+        actors: String?,
+        director: String?,
+        synopsis: String?,
+        hits: Int = 0,
+        score: Double = 0,
+        playGroups: [PlaySourceGroup]
+    ) {
+        self.vodID = vodID
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.title = title
+        self.posterURL = posterURL
+        self.remarks = remarks
+        self.year = year
+        self.area = area
+        self.category = category
+        self.actors = actors
+        self.director = director
+        self.synopsis = synopsis
+        self.hits = hits
+        self.score = score
+        self.playGroups = playGroups
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.vodID = try c.decode(String.self, forKey: .vodID)
+        self.sourceID = try c.decode(String.self, forKey: .sourceID)
+        self.sourceName = try c.decode(String.self, forKey: .sourceName)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.posterURL = try c.decodeIfPresent(String.self, forKey: .posterURL)
+        self.remarks = try c.decodeIfPresent(String.self, forKey: .remarks)
+        self.year = try c.decodeIfPresent(String.self, forKey: .year)
+        self.area = try c.decodeIfPresent(String.self, forKey: .area)
+        self.category = try c.decodeIfPresent(String.self, forKey: .category)
+        self.actors = try c.decodeIfPresent(String.self, forKey: .actors)
+        self.director = try c.decodeIfPresent(String.self, forKey: .director)
+        self.synopsis = try c.decodeIfPresent(String.self, forKey: .synopsis)
+        self.hits = try c.decodeIfPresent(Int.self, forKey: .hits) ?? 0
+        self.score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        self.playGroups = try c.decodeIfPresent([PlaySourceGroup].self, forKey: .playGroups) ?? []
+    }
 
     var preferredPlayGroup: PlaySourceGroup? {
         playGroups.first(where: { $0.isDirectPlayable }) ?? playGroups.first
