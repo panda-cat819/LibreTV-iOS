@@ -19,7 +19,7 @@ struct LiveSource: Identifiable, Codable, Hashable {
     }
 }
 
-struct LiveChannel: Identifiable, Hashable {
+struct LiveChannel: Identifiable, Codable, Hashable {
     var id: String { "\(group)_\(name)_\(streamURL)" }
     let name: String
     let group: String

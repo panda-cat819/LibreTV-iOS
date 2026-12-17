@@ -5,6 +5,7 @@ struct VideoDetailView: View {
     let variants: [VideoItem]
 
     @ObservedObject private var downloadManager = DownloadManager.shared
+    @ObservedObject private var favoritesManager = FavoritesManager.shared
     @State private var selectedGroupIndex = 0
     @State private var isBatchDownloadMode = false
     @State private var selectedEpisodeIDs: Set<String> = []
@@ -51,6 +52,18 @@ struct VideoDetailView: View {
         }
         .navigationTitle(currentVideo.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                let isFav = favoritesManager.isFavorite(currentVideo)
+                Button {
+                    favoritesManager.toggle(currentVideo)
+                    showToast(isFav ? "已移出收藏清單" : "已加入追劇收藏清單")
+                } label: {
+                    Image(systemName: isFav ? "heart.fill" : "heart")
+                        .foregroundStyle(isFav ? .pink : .primary)
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toast = toastMessage {
                 Text(toast)
@@ -114,16 +127,31 @@ struct VideoDetailView: View {
 
                 Spacer(minLength: 4)
 
-                if let group = activeGroup, !group.episodes.isEmpty {
-                    NavigationLink {
-                        PlayerScreenView(video: currentVideo, group: group, episodeIndex: 0)
-                    } label: {
-                        Label("立即播放", systemImage: "play.fill")
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                HStack(spacing: 8) {
+                    if let group = activeGroup, !group.episodes.isEmpty {
+                        NavigationLink {
+                            PlayerScreenView(video: currentVideo, group: group, episodeIndex: 0)
+                        } label: {
+                            Label("立即播放", systemImage: "play.fill")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
+
+                    let isFav = favoritesManager.isFavorite(currentVideo)
+                    Button {
+                        favoritesManager.toggle(currentVideo)
+                        showToast(isFav ? "已移出收藏清單" : "已加入追劇收藏清單")
+                    } label: {
+                        Image(systemName: isFav ? "heart.fill" : "heart")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(isFav ? .pink : .primary)
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 12)
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
         }
@@ -224,8 +252,11 @@ struct VideoDetailView: View {
 
                         Button {
                             let chosen = group.episodes.filter { selectedEpisodeIDs.contains($0.id) }
-                            downloadManager.enqueueBatch(video: currentVideo, episodes: chosen)
-                            showToast("已將 \(chosen.count) 集加入離線下載佇列")
+                            if downloadManager.enqueueBatch(video: currentVideo, episodes: chosen) {
+                                showToast("已將 \(chosen.count) 集加入離線下載佇列")
+                            } else {
+                                showToast("已開啟「僅限 Wi-Fi 下載」，請連線 Wi-Fi 後再試")
+                            }
                             isBatchDownloadMode = false
                             selectedEpisodeIDs.removeAll()
                         } label: {
@@ -297,8 +328,11 @@ struct VideoDetailView: View {
 
                 Button {
                     if dl == nil {
-                        downloadManager.enqueue(video: currentVideo, episode: episode)
-                        showToast("開始背景下載：\(episode.title)")
+                        if downloadManager.enqueue(video: currentVideo, episode: episode) {
+                            showToast("開始背景下載：\(episode.title)")
+                        } else {
+                            showToast("已開啟「僅限 Wi-Fi 下載」，請連線 Wi-Fi 後再試")
+                        }
                     } else if let existing = dl, existing.state == .failed || existing.state == .paused {
                         downloadManager.retry(existing)
                     }

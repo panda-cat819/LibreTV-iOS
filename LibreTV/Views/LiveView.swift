@@ -74,6 +74,7 @@ struct LivePlayerScreenView: View {
 
 struct LiveView: View {
     @ObservedObject private var sourceManager = SourceManager.shared
+    @ObservedObject private var favoritesManager = FavoritesManager.shared
 
     @State private var selectedSourceID: String?
     @State private var channels: [LiveChannel] = []
@@ -81,6 +82,8 @@ struct LiveView: View {
     @State private var searchText: String = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    private let favGroupName = "⭐ 收藏"
 
     private var selectedSource: LiveSource? {
         if let id = selectedSourceID,
@@ -92,7 +95,11 @@ struct LiveView: View {
 
     private var groups: [String] {
         var seen = Set<String>()
-        var result = ["全部"]
+        var result: [String] = []
+        if !favoritesManager.favoriteChannels.isEmpty {
+            result.append(favGroupName)
+        }
+        result.append("全部")
         for ch in channels {
             if seen.insert(ch.group).inserted {
                 result.append(ch.group)
@@ -102,19 +109,23 @@ struct LiveView: View {
     }
 
     private var filteredChannels: [LiveChannel] {
-        channels.filter { ch in
-            let groupOK = (selectedGroup == "全部" || ch.group == selectedGroup)
-            let queryOK = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                ch.name.localizedCaseInsensitiveContains(searchText) ||
-                ch.group.localizedCaseInsensitiveContains(searchText)
-            return groupOK && queryOK
+        let base: [LiveChannel]
+        if selectedGroup == favGroupName {
+            base = favoritesManager.favoriteChannels
+        } else {
+            base = channels.filter { selectedGroup == "全部" || $0.group == selectedGroup }
+        }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return base }
+        return base.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || $0.group.localizedCaseInsensitiveContains(q)
         }
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if !groups.isEmpty && !channels.isEmpty {
+                if !groups.isEmpty && (!channels.isEmpty || !favoritesManager.favoriteChannels.isEmpty) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(groups.prefix(25), id: \.self) { group in
@@ -139,7 +150,7 @@ struct LiveView: View {
                     Divider()
                 }
 
-                if sourceManager.activeLiveSources.isEmpty {
+                if sourceManager.activeLiveSources.isEmpty && favoritesManager.favoriteChannels.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "tv.slash")
                             .font(.system(size: 40))
@@ -151,10 +162,10 @@ struct LiveView: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if isLoading && channels.isEmpty {
+                } else if isLoading && channels.isEmpty && selectedGroup != favGroupName {
                     ProgressView("載入直播頻道清單中…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = errorMessage, channels.isEmpty {
+                } else if let error = errorMessage, channels.isEmpty && selectedGroup != favGroupName {
                     VStack(spacing: 10) {
                         Text(error)
                             .font(.subheadline)
@@ -169,21 +180,32 @@ struct LiveView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(filteredChannels.prefix(300)) { channel in
-                        NavigationLink {
-                            LivePlayerScreenView(channel: channel)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "play.tv.fill")
-                                    .foregroundStyle(Color.accentColor)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(channel.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    Text(channel.group)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            NavigationLink {
+                                LivePlayerScreenView(channel: channel)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "play.tv.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(channel.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                        Text(channel.group)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
+
+                            let isFav = favoritesManager.isFavorite(channel)
+                            Button {
+                                favoritesManager.toggle(channel)
+                            } label: {
+                                Image(systemName: isFav ? "star.fill" : "star")
+                                    .foregroundStyle(isFav ? .yellow : .secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .listStyle(.plain)

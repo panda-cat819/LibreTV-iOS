@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct HomeView: View {
@@ -5,17 +6,21 @@ struct HomeView: View {
 
     @ObservedObject private var sourceManager = SourceManager.shared
     @ObservedObject private var historyManager = HistoryManager.shared
+    @ObservedObject private var favoritesManager = FavoritesManager.shared
 
     @State private var selectedSourceID: String?
     @State private var selectedCategory: ExploreCategory = .latest
     @State private var selectedSort: ExploreSortOrder = .latest
     @State private var videos: [VideoItem] = []
+    @State private var bannerVideos: [VideoItem] = []
+    @State private var bannerIndex = 0
     @State private var currentPage = 1
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
 
     private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+    private let bannerTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     private var selectedSource: VideoSource? {
         if let id = selectedSourceID,
@@ -33,6 +38,14 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    if !bannerVideos.isEmpty {
+                        heroBannerSection
+                    }
+
+                    if !favoritesManager.favoriteVideos.isEmpty {
+                        favoritesSection
+                    }
+
                     if !historyManager.items.isEmpty {
                         continueWatchingSection
                     }
@@ -58,6 +71,170 @@ struct HomeView: View {
             }
             .task(id: loadTaskKey) {
                 await loadInitial()
+            }
+            .onReceive(bannerTimer) { _ in
+                guard bannerVideos.count > 1 else { return }
+                withAnimation(.easeInOut(duration: 0.4)) {
+                    bannerIndex = (bannerIndex + 1) % bannerVideos.count
+                }
+            }
+        }
+    }
+
+    // MARK: - Hero Featured Banner Carousel
+
+    private var heroBannerSection: some View {
+        TabView(selection: $bannerIndex) {
+            ForEach(Array(bannerVideos.enumerated()), id: \.element.id) { idx, video in
+                NavigationLink {
+                    VideoDetailView(video: video, variants: [video])
+                } label: {
+                    heroBannerCard(video)
+                }
+                .buttonStyle(.plain)
+                .tag(idx)
+                .padding(.horizontal, 16)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .automatic))
+        .frame(height: 204)
+    }
+
+    private func heroBannerCard(_ video: VideoItem) -> some View {
+        ZStack {
+            // Ambient blurred backdrop
+            Color(.secondarySystemBackground)
+                .overlay {
+                    if let urlStr = video.posterURL, let url = URL(string: urlStr) {
+                        AsyncImage(url: url) { image in
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .blur(radius: 18)
+                                .scaleEffect(1.15)
+                        } placeholder: {
+                            Color.accentColor.opacity(0.25)
+                        }
+                    }
+                }
+                .overlay(
+                    LinearGradient(
+                        colors: [.black.opacity(0.35), .black.opacity(0.82)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            HStack(spacing: 14) {
+                // Crisp 2:3 mini poster
+                Color.black.opacity(0.25)
+                    .frame(width: 96, height: 142)
+                    .overlay {
+                        if let urlStr = video.posterURL, let url = URL(string: urlStr) {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                ProgressView()
+                            }
+                        } else {
+                            Image(systemName: "film")
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: .black.opacity(0.4), radius: 6, y: 3)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Label("精選推薦", systemImage: "sparkles")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+
+                        if let remarks = video.remarks, !remarks.isEmpty {
+                            Text(remarks)
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white.opacity(0.9))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Text(video.title)
+                        .font(.headline.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+
+                    let meta = [video.year, video.area, video.category]
+                        .compactMap { $0 }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " · ")
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 6) {
+                        Label("立即觀看", systemImage: "play.fill")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.white)
+                            .foregroundStyle(.black)
+                            .clipShape(Capsule())
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(14)
+        }
+        .frame(height: 180)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: - Favorites / Watchlist Section
+
+    private var favoritesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("我的收藏 / 追劇清單", systemImage: "heart.fill")
+                    .font(.title3.bold())
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("\(favoritesManager.favoriteVideos.count) 部")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(favoritesManager.favoriteVideos) { video in
+                        NavigationLink {
+                            VideoDetailView(video: video, variants: [video])
+                        } label: {
+                            VideoCardView(video: video)
+                                .frame(width: 108)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                favoritesManager.removeVideo(video)
+                            } label: {
+                                Label("移出收藏", systemImage: "heart.slash")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -286,18 +463,23 @@ struct HomeView: View {
     private func loadInitial() async {
         guard let source = selectedSource else {
             videos = []
+            bannerVideos = []
             return
         }
         isLoading = true
         errorMessage = nil
         currentPage = 1
         do {
-            videos = try await AppleCMSClient.shared.fetchByCategory(
+            let fetched = try await AppleCMSClient.shared.fetchByCategory(
                 source: source,
                 category: selectedCategory,
                 sort: selectedSort,
                 page: 1
             )
+            videos = fetched
+            let withPosters = fetched.filter { $0.posterURL != nil }
+            bannerVideos = Array((withPosters.isEmpty ? fetched : withPosters).prefix(5))
+            bannerIndex = 0
         } catch {
             errorMessage = "無法從 \(source.name) 取得「\(selectedCategory.rawValue)」：\(error.localizedDescription)"
         }

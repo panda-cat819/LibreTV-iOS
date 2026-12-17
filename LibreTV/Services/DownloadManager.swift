@@ -1,22 +1,57 @@
 import AVFoundation
 import Foundation
+import Network
 import SwiftUI
+
+struct DownloadFolder: Identifiable, Hashable {
+    var id: String { normalizedTitle }
+    let normalizedTitle: String
+    let videoTitle: String
+    let posterURL: String?
+    let sourceName: String
+    let episodes: [DownloadItem]
+
+    var totalSizeBytes: Int64 {
+        episodes.reduce(0) { $0 + $1.fileSizeBytes }
+    }
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: totalSizeBytes, countStyle: .file)
+    }
+}
 
 @MainActor
 final class DownloadManager: NSObject, ObservableObject {
     static let shared = DownloadManager()
 
     @Published var items: [DownloadItem] = []
+    @Published var isOnWiFi: Bool = true
+    @Published var wifiOnlyDownloads: Bool = false {
+        didSet {
+            UserDefaults.standard.set(wifiOnlyDownloads, forKey: wifiOnlyKey)
+            if wifiOnlyDownloads && !isOnWiFi {
+                pauseActiveDownloadsForCellular()
+            }
+        }
+    }
+    @Published var wifiWarningMessage: String?
 
     private var hlsSession: AVAssetDownloadURLSession!
     private var fileSession: URLSession!
     private var activeHLSTasks: [String: AVAssetDownloadTask] = [:]
     private var activeFileTasks: [String: URLSessionDownloadTask] = [:]
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "com.pandatv.ios.network.monitor")
 
     private let storageKey = "libretv_downloads_v1"
+    private let wifiOnlyKey = "pandatv_wifi_only_downloads_v1"
 
     override init() {
         super.init()
+
+        if UserDefaults.standard.object(forKey: wifiOnlyKey) != nil {
+            self.wifiOnlyDownloads = UserDefaults.standard.bool(forKey: wifiOnlyKey)
+        }
 
         let hlsConfig = URLSessionConfiguration.background(withIdentifier: "com.libretv.ios.hls.downloads")
         hlsConfig.isDiscretionary = false
@@ -36,6 +71,7 @@ final class DownloadManager: NSObject, ObservableObject {
             delegateQueue: .main
         )
 
+        startNetworkMonitoring()
         ensureDownloadsDirectory()
         load()
         reconcileInterruptedDownloads()
@@ -49,12 +85,49 @@ final class DownloadManager: NSObject, ObservableObject {
         items.filter { $0.state == .completed }
     }
 
+    /// Groups completed offline downloads by show title, with episodes sorted ascending by episodeIndex.
+    var completedFolders: [DownloadFolder] {
+        var map: [String: [DownloadItem]] = [:]
+        var order: [String] = []
+
+        for item in completedDownloads {
+            let key = item.videoTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if map[key] == nil {
+                order.append(key)
+                map[key] = [item]
+            } else {
+                map[key]?.append(item)
+            }
+        }
+
+        return order.compactMap { key in
+            guard let list = map[key], let first = list.first else { return nil }
+            let sortedEpisodes = list.sorted { lhs, rhs in
+                if lhs.episodeIndex != rhs.episodeIndex {
+                    return lhs.episodeIndex < rhs.episodeIndex
+                }
+                return lhs.episodeTitle.localizedStandardCompare(rhs.episodeTitle) == .orderedAscending
+            }
+            return DownloadFolder(
+                normalizedTitle: key,
+                videoTitle: first.videoTitle,
+                posterURL: sortedEpisodes.compactMap { $0.posterURL }.first,
+                sourceName: first.sourceName,
+                episodes: sortedEpisodes
+            )
+        }
+    }
+
     var totalStorageBytes: Int64 {
         items.reduce(0) { $0 + $1.fileSizeBytes }
     }
 
     var formattedTotalStorage: String {
         ByteCountFormatter.string(fromByteCount: totalStorageBytes, countStyle: .file)
+    }
+
+    var canDownloadNow: Bool {
+        !wifiOnlyDownloads || isOnWiFi
     }
 
     func item(for streamURL: String) -> DownloadItem? {
@@ -65,12 +138,18 @@ final class DownloadManager: NSObject, ObservableObject {
         items.first { $0.streamURL == streamURL && $0.state == .completed && $0.resolveLocalURL() != nil }
     }
 
-    func enqueue(video: VideoItem, episode: Episode) {
+    @discardableResult
+    func enqueue(video: VideoItem, episode: Episode) -> Bool {
+        if !canDownloadNow {
+            showWiFiWarning("已開啟「僅限 Wi-Fi 下載」，目前為行動網路，請連線 Wi-Fi 後再下載。")
+            return false
+        }
+
         if let existing = item(for: episode.url) {
             if existing.state == .failed || existing.state == .paused {
                 retry(existing)
             }
-            return
+            return true
         }
 
         let mediaKind: DownloadMediaKind = episode.isHLS ? .hls : .directFile
@@ -97,12 +176,19 @@ final class DownloadManager: NSObject, ObservableObject {
         items.insert(newItem, at: 0)
         save()
         startDownload(for: newItem)
+        return true
     }
 
-    func enqueueBatch(video: VideoItem, episodes: [Episode]) {
+    @discardableResult
+    func enqueueBatch(video: VideoItem, episodes: [Episode]) -> Bool {
+        if !canDownloadNow {
+            showWiFiWarning("已開啟「僅限 Wi-Fi 下載」，目前為行動網路，請連線 Wi-Fi 後再批次下載。")
+            return false
+        }
         for episode in episodes {
             enqueue(video: video, episode: episode)
         }
+        return true
     }
 
     func pause(_ item: DownloadItem) {
@@ -117,6 +203,10 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func resume(_ item: DownloadItem) {
+        if !canDownloadNow {
+            showWiFiWarning("已開啟「僅限 Wi-Fi 下載」，請連線 Wi-Fi 後再繼續下載。")
+            return
+        }
         if let task = activeHLSTasks[item.id] {
             task.resume()
             updateItem(id: item.id) { current in
@@ -133,6 +223,10 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func retry(_ item: DownloadItem) {
+        if !canDownloadNow {
+            showWiFiWarning("已開啟「僅限 Wi-Fi 下載」，請連線 Wi-Fi 後再重試。")
+            return
+        }
         cancelRunningTask(id: item.id)
         updateItem(id: item.id) { current in
             current.state = .queued
@@ -154,9 +248,45 @@ final class DownloadManager: NSObject, ObservableObject {
         save()
     }
 
+    func deleteFolder(_ folder: DownloadFolder) {
+        for ep in folder.episodes {
+            delete(ep)
+        }
+    }
+
     func deleteAllCompleted() {
         for item in completedDownloads {
             delete(item)
+        }
+    }
+
+    private func startNetworkMonitoring() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.isOnWiFi = wifi
+                if self.wifiOnlyDownloads && !wifi {
+                    self.pauseActiveDownloadsForCellular()
+                }
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
+    }
+
+    private func pauseActiveDownloadsForCellular() {
+        for item in activeDownloads where item.state == .downloading {
+            pause(item)
+        }
+    }
+
+    private func showWiFiWarning(_ text: String) {
+        wifiWarningMessage = text
+        Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if wifiWarningMessage == text {
+                wifiWarningMessage = nil
+            }
         }
     }
 
@@ -196,6 +326,7 @@ final class DownloadManager: NSObject, ObservableObject {
             task.resume()
         } else {
             var request = URLRequest(url: url)
+            request.allowsCellularAccess = !wifiOnlyDownloads
             request.setValue(
                 "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                 forHTTPHeaderField: "User-Agent"

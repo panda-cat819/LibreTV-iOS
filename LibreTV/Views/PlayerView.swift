@@ -43,33 +43,48 @@ final class PlayerController: ObservableObject {
     @Published var playbackRate: Float = 1.0
     @Published var isPlayingOffline = false
     @Published var statusText: String = ""
+    @Published var skipBannerText: String?
+    @Published var canUndoIntroSkip: Bool = false
 
     private var loadedKey: String?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var hasSkippedOutroForCurrent = false
+    private var lastSavedTick = 0
 
+    private var currentShowTitle: String = ""
     private var currentVideo: VideoItem?
     private var currentGroup: PlaySourceGroup?
     private var currentEpisodeIndex: Int = 0
     private var onEpisodeEnded: (() -> Void)?
 
+    var currentSeconds: Double {
+        let sec = CMTimeGetSeconds(player.currentTime())
+        return sec.isFinite && sec >= 0 ? sec : 0
+    }
+
+    var currentDurationSeconds: Double {
+        guard let item = player.currentItem else { return 0 }
+        let dur = CMTimeGetSeconds(item.duration)
+        return dur.isFinite && dur > 0 ? dur : 0
+    }
+
     func loadIfNeeded(
         video: VideoItem?,
         group: PlaySourceGroup?,
         episodeIndex: Int,
-        offlineDownload: DownloadItem?,
+        offlineEpisodes: [DownloadItem],
         onEpisodeEnded: @escaping () -> Void
     ) {
         let key: String
-        if let offline = offlineDownload {
-            key = "offline_\(offline.id)"
+        if !offlineEpisodes.isEmpty, episodeIndex >= 0, episodeIndex < offlineEpisodes.count {
+            key = "offline_\(offlineEpisodes[episodeIndex].id)"
         } else if let group = group, episodeIndex >= 0, episodeIndex < group.episodes.count {
             key = "stream_\(video?.id ?? "")_\(group.id)_\(episodeIndex)_\(group.episodes[episodeIndex].url)"
         } else {
             key = "empty"
         }
 
-        // Do NOT reload if we already loaded this exact episode (e.g. returning from fullscreen / PiP)
         guard loadedKey != key else { return }
         loadedKey = key
 
@@ -77,6 +92,16 @@ final class PlayerController: ObservableObject {
         self.currentGroup = group
         self.currentEpisodeIndex = episodeIndex
         self.onEpisodeEnded = onEpisodeEnded
+        self.hasSkippedOutroForCurrent = false
+        self.lastSavedTick = 0
+        self.skipBannerText = nil
+        self.canUndoIntroSkip = false
+
+        if !offlineEpisodes.isEmpty, episodeIndex >= 0, episodeIndex < offlineEpisodes.count {
+            self.currentShowTitle = offlineEpisodes[episodeIndex].videoTitle
+        } else {
+            self.currentShowTitle = video?.title ?? ""
+        }
 
         cleanupObservers()
         statusText = ""
@@ -84,9 +109,12 @@ final class PlayerController: ObservableObject {
         var assetURL: URL?
         var resumeSeconds: Double = 0
 
-        if let offline = offlineDownload, let localURL = offline.resolveLocalURL() {
-            assetURL = localURL
-            isPlayingOffline = true
+        if !offlineEpisodes.isEmpty, episodeIndex >= 0, episodeIndex < offlineEpisodes.count {
+            let offline = offlineEpisodes[episodeIndex]
+            if let localURL = offline.resolveLocalURL() {
+                assetURL = localURL
+                isPlayingOffline = true
+            }
         } else if let group = group, episodeIndex >= 0, episodeIndex < group.episodes.count {
             let ep = group.episodes[episodeIndex]
             if let localItem = DownloadManager.shared.completedDownload(for: ep.url),
@@ -125,19 +153,29 @@ final class PlayerController: ObservableObject {
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
 
+        // Determine initial seek: saved resume position takes priority over intro skip
+        let skipRule = SkipManager.shared.rule(for: currentShowTitle)
         if resumeSeconds > 0 {
             let target = CMTime(seconds: resumeSeconds, preferredTimescale: 600)
             player.seek(to: target)
             statusText = "已自動續播上次進度 \(WatchHistoryItem.formatTime(resumeSeconds))"
+        } else if SkipManager.shared.globalAutoSkipEnabled && skipRule.isEnabled && skipRule.introSeconds > 2 {
+            let target = CMTime(seconds: skipRule.introSeconds, preferredTimescale: 600)
+            player.seek(to: target)
+            showSkipBanner(
+                "已自動跳過片頭 \(WatchHistoryItem.formatTime(skipRule.introSeconds))",
+                allowUndo: true
+            )
         }
 
         player.play()
         player.rate = playbackRate
 
-        let interval = CMTime(seconds: 5, preferredTimescale: 1)
+        // 1-second periodic observer for outro skip + 5-second watch history saving
+        let interval = CMTime(seconds: 1, preferredTimescale: 1)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.saveProgress()
+                self?.handlePeriodicTick()
             }
         }
 
@@ -150,6 +188,12 @@ final class PlayerController: ObservableObject {
                 self?.onEpisodeEnded?()
             }
         }
+    }
+
+    func undoIntroSkip() {
+        player.seek(to: .zero)
+        skipBannerText = nil
+        canUndoIntroSkip = false
     }
 
     func setRate(_ rate: Float) {
@@ -181,6 +225,43 @@ final class PlayerController: ObservableObject {
         )
     }
 
+    private func handlePeriodicTick() {
+        lastSavedTick += 1
+        if lastSavedTick >= 5 {
+            lastSavedTick = 0
+            saveProgress()
+        }
+
+        // Check outro auto-skip
+        guard !hasSkippedOutroForCurrent,
+              SkipManager.shared.globalAutoSkipEnabled,
+              !currentShowTitle.isEmpty else {
+            return
+        }
+        let rule = SkipManager.shared.rule(for: currentShowTitle)
+        guard rule.isEnabled && rule.outroSeconds > 2 else { return }
+
+        let dur = currentDurationSeconds
+        let pos = currentSeconds
+        if dur > 60 && pos >= (dur - rule.outroSeconds) {
+            hasSkippedOutroForCurrent = true
+            showSkipBanner("已自動跳過片尾", allowUndo: false)
+            onEpisodeEnded?()
+        }
+    }
+
+    private func showSkipBanner(_ text: String, allowUndo: Bool) {
+        skipBannerText = text
+        canUndoIntroSkip = allowUndo
+        Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            if skipBannerText == text {
+                skipBannerText = nil
+                canUndoIntroSkip = false
+            }
+        }
+    }
+
     private func cleanupObservers() {
         if let observer = timeObserver {
             player.removeTimeObserver(observer)
@@ -207,26 +288,47 @@ final class PlayerController: ObservableObject {
 struct PlayerScreenView: View {
     let video: VideoItem?
     let group: PlaySourceGroup?
+    let offlineEpisodes: [DownloadItem]
     @State private var currentEpisodeIndex: Int
-    let offlineDownload: DownloadItem?
 
     @StateObject private var controller = PlayerController()
     @ObservedObject private var downloadManager = DownloadManager.shared
+    @ObservedObject private var skipManager = SkipManager.shared
+    @State private var showSkipSheet = false
 
     private let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
     init(video: VideoItem, group: PlaySourceGroup, episodeIndex: Int) {
         self.video = video
         self.group = group
+        self.offlineEpisodes = []
         self._currentEpisodeIndex = State(initialValue: episodeIndex)
-        self.offlineDownload = nil
+    }
+
+    init(offlineEpisodes: [DownloadItem], startIndex: Int = 0) {
+        self.video = nil
+        self.group = nil
+        self.offlineEpisodes = offlineEpisodes
+        self._currentEpisodeIndex = State(initialValue: min(max(startIndex, 0), max(offlineEpisodes.count - 1, 0)))
     }
 
     init(offlineDownload: DownloadItem) {
-        self.video = nil
-        self.group = nil
-        self._currentEpisodeIndex = State(initialValue: offlineDownload.episodeIndex)
-        self.offlineDownload = offlineDownload
+        self.init(offlineEpisodes: [offlineDownload], startIndex: 0)
+    }
+
+    private var isOfflinePlaylistMode: Bool {
+        !offlineEpisodes.isEmpty
+    }
+
+    private var totalEpisodeCount: Int {
+        isOfflinePlaylistMode ? offlineEpisodes.count : (group?.episodes.count ?? 0)
+    }
+
+    private var showTitle: String {
+        if isOfflinePlaylistMode, currentEpisodeIndex < offlineEpisodes.count {
+            return offlineEpisodes[currentEpisodeIndex].videoTitle
+        }
+        return video?.title ?? ""
     }
 
     private var currentEpisode: Episode? {
@@ -239,8 +341,8 @@ struct PlayerScreenView: View {
     }
 
     private var navTitle: String {
-        if let offline = offlineDownload {
-            return offline.displayTitle
+        if isOfflinePlaylistMode, currentEpisodeIndex < offlineEpisodes.count {
+            return offlineEpisodes[currentEpisodeIndex].displayTitle
         }
         if let video = video, let ep = currentEpisode {
             return "\(video.title) · \(ep.title)"
@@ -267,56 +369,98 @@ struct PlayerScreenView: View {
                 }
             }
 
-            // Playback toolbar
-            HStack(spacing: 12) {
-                if let group = group, group.episodes.count > 1 {
-                    Button {
-                        playEpisode(at: currentEpisodeIndex - 1)
-                    } label: {
-                        Label("上一集", systemImage: "backward.end.fill")
-                            .font(.subheadline)
+            if let banner = controller.skipBannerText {
+                HStack {
+                    Label(banner, systemImage: "forward.frame.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                    if controller.canUndoIntroSkip {
+                        Button("撤銷") {
+                            controller.undoIntroSkip()
+                        }
+                        .font(.caption.bold())
+                        .buttonStyle(.bordered)
                     }
-                    .disabled(currentEpisodeIndex <= 0)
-
-                    Button {
-                        playEpisode(at: currentEpisodeIndex + 1)
-                    } label: {
-                        Label("下一集", systemImage: "forward.end.fill")
-                            .font(.subheadline)
-                    }
-                    .disabled(currentEpisodeIndex >= group.episodes.count - 1)
                 }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.1))
+            }
 
-                Spacer()
-
-                Menu {
-                    ForEach(rates, id: \.self) { rate in
+            // Playback toolbar
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    if totalEpisodeCount > 1 {
                         Button {
-                            controller.setRate(rate)
+                            playEpisode(at: currentEpisodeIndex - 1)
                         } label: {
-                            HStack {
-                                Text(String(format: "%.2gx", rate))
-                                if controller.playbackRate == rate {
-                                    Image(systemName: "checkmark")
+                            Label("上一集", systemImage: "backward.end.fill")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.secondarySystemBackground))
+                                .clipShape(Capsule())
+                        }
+                        .disabled(currentEpisodeIndex <= 0)
+
+                        Button {
+                            playEpisode(at: currentEpisodeIndex + 1)
+                        } label: {
+                            Label("下一集", systemImage: "forward.end.fill")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.secondarySystemBackground))
+                                .clipShape(Capsule())
+                        }
+                        .disabled(currentEpisodeIndex >= totalEpisodeCount - 1)
+                    }
+
+                    Menu {
+                        ForEach(rates, id: \.self) { rate in
+                            Button {
+                                controller.setRate(rate)
+                            } label: {
+                                HStack {
+                                    Text(String(format: "%.2gx", rate))
+                                    if controller.playbackRate == rate {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
+                    } label: {
+                        Label(String(format: "%.2gx", controller.playbackRate), systemImage: "speedometer")
+                            .font(.caption.monospacedDigit())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(Capsule())
                     }
-                } label: {
-                    Label(String(format: "%.2gx", controller.playbackRate), systemImage: "speedometer")
-                        .font(.subheadline.monospacedDigit())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(Capsule())
-                }
 
-                if let video = video, let ep = currentEpisode {
-                    downloadActionButton(video: video, episode: ep)
+                    if !showTitle.isEmpty {
+                        let hasRule = skipManager.rule(for: showTitle).hasActiveRule
+                        Button {
+                            showSkipSheet = true
+                        } label: {
+                            Label(hasRule ? "跳過已設" : "跳過片頭/尾", systemImage: "forward.frame")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(hasRule ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground))
+                                .foregroundStyle(hasRule ? Color.accentColor : .primary)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    if let video = video, let ep = currentEpisode {
+                        downloadActionButton(video: video, episode: ep)
+                    }
                 }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 10)
             .background(Color(.systemBackground))
 
             Divider()
@@ -328,8 +472,46 @@ struct PlayerScreenView: View {
                     .padding(.vertical, 6)
             }
 
-            // Episode list for quick switching
-            if let group = group {
+            // Episode list for quick switching (supports both Online & Offline Folder playlists!)
+            if isOfflinePlaylistMode {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("離線劇集播放清單（共 \(offlineEpisodes.count) 集）")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Label("自動連播", systemImage: "infinity")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        }
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
+                            ForEach(Array(offlineEpisodes.enumerated()), id: \.element.id) { idx, ep in
+                                let isCurrent = idx == currentEpisodeIndex
+                                Button {
+                                    playEpisode(at: idx)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(ep.episodeTitle)
+                                            .lineLimit(1)
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(isCurrent ? .white : .green)
+                                    }
+                                    .font(.caption.weight(isCurrent ? .bold : .regular))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 6)
+                                    .background(isCurrent ? Color.accentColor : Color(.secondarySystemBackground))
+                                    .foregroundStyle(isCurrent ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            } else if let group = group {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
                         ForEach(Array(group.episodes.enumerated()), id: \.element.id) { idx, ep in
@@ -359,28 +541,20 @@ struct PlayerScreenView: View {
                     }
                     .padding()
                 }
-            } else if let offline = offlineDownload {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(offline.videoTitle)
-                        .font(.headline)
-                    Text("\(offline.episodeTitle) · \(offline.sourceName)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if !offline.formattedSize.isEmpty {
-                        Label("已儲存於本機 (\(offline.formattedSize))，無需網路即可播放", systemImage: "internaldrive")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                Spacer()
             } else {
                 Spacer()
             }
         }
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showSkipSheet) {
+            SkipRuleEditorSheet(
+                showTitle: showTitle,
+                currentSeconds: controller.currentSeconds,
+                durationSeconds: controller.currentDurationSeconds
+            )
+            .presentationDetents([.medium])
+        }
         .onAppear {
             loadCurrentEpisode()
         }
@@ -398,6 +572,8 @@ struct PlayerScreenView: View {
                 Label("已離線", systemImage: "checkmark.circle.fill")
                     .font(.caption.bold())
                     .foregroundStyle(.green)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
             case .downloading, .queued:
                 HStack(spacing: 4) {
                     ProgressView()
@@ -406,12 +582,17 @@ struct PlayerScreenView: View {
                         .font(.caption.monospacedDigit())
                 }
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
             case .paused, .failed:
                 Button {
                     downloadManager.retry(existing)
                 } label: {
                     Label("重試", systemImage: "arrow.clockwise")
                         .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(Capsule())
                 }
             }
         } else {
@@ -419,13 +600,17 @@ struct PlayerScreenView: View {
                 downloadManager.enqueue(video: video, episode: episode)
             } label: {
                 Label("下載", systemImage: "arrow.down.circle")
-                    .font(.subheadline)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(Capsule())
             }
         }
     }
 
     private func playEpisode(at index: Int) {
-        guard let group = group, index >= 0, index < group.episodes.count else { return }
+        guard index >= 0, index < totalEpisodeCount else { return }
         controller.saveProgress()
         currentEpisodeIndex = index
         loadCurrentEpisode()
@@ -436,10 +621,103 @@ struct PlayerScreenView: View {
             video: video,
             group: group,
             episodeIndex: currentEpisodeIndex,
-            offlineDownload: offlineDownload
+            offlineEpisodes: offlineEpisodes
         ) {
-            if let group = self.group, self.currentEpisodeIndex + 1 < group.episodes.count {
+            if self.currentEpisodeIndex + 1 < self.totalEpisodeCount {
                 self.playEpisode(at: self.currentEpisodeIndex + 1)
+            }
+        }
+    }
+}
+
+struct SkipRuleEditorSheet: View {
+    let showTitle: String
+    let currentSeconds: Double
+    let durationSeconds: Double
+
+    @ObservedObject private var skipManager = SkipManager.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var introSeconds: Double = 0
+    @State private var outroSeconds: Double = 0
+    @State private var isEnabled: Bool = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("對此劇啟用自動跳過", isOn: $isEnabled)
+                } header: {
+                    Text(showTitle)
+                } footer: {
+                    Text("設定會自動套用到本劇所有集數（含換源與離線播放）。")
+                }
+
+                Section("片頭跳過時間") {
+                    HStack {
+                        Text("開頭跳過")
+                        Spacer()
+                        Text(WatchHistoryItem.formatTime(introSeconds))
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Stepper("調整秒數（每次 15 秒）", value: $introSeconds, in: 0...600, step: 15)
+                    Button {
+                        introSeconds = floor(currentSeconds)
+                    } label: {
+                        Label("設目前播放進度 (\(WatchHistoryItem.formatTime(currentSeconds))) 為片頭結束", systemImage: "scope")
+                    }
+                }
+
+                Section("片尾跳過時間") {
+                    HStack {
+                        Text("結尾提前跳過")
+                        Spacer()
+                        Text(WatchHistoryItem.formatTime(outroSeconds))
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Stepper("調整秒數（每次 15 秒）", value: $outroSeconds, in: 0...600, step: 15)
+                    if durationSeconds > 60 {
+                        let remaining = max(0, floor(durationSeconds - currentSeconds))
+                        Button {
+                            outroSeconds = remaining
+                        } label: {
+                            Label("設目前位置 (剩餘 \(WatchHistoryItem.formatTime(remaining))) 為片尾開始", systemImage: "scope")
+                        }
+                    }
+                }
+
+                Section {
+                    Button("清除本劇跳過設定", role: .destructive) {
+                        skipManager.clearRule(for: showTitle)
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle("自動跳過片頭 / 片尾")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        let rule = SkipRule(
+                            introSeconds: introSeconds,
+                            outroSeconds: outroSeconds,
+                            isEnabled: isEnabled
+                        )
+                        skipManager.setRule(rule, for: showTitle)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                let existing = skipManager.rule(for: showTitle)
+                introSeconds = existing.introSeconds
+                outroSeconds = existing.outroSeconds
+                isEnabled = existing.isEnabled
             }
         }
     }

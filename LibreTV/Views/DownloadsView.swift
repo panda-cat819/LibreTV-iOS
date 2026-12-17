@@ -7,7 +7,15 @@ struct DownloadsView: View {
     var body: some View {
         NavigationStack {
             List {
-                storageHeaderSection
+                storageAndWiFiSection
+
+                if let warning = downloadManager.wifiWarningMessage {
+                    Section {
+                        Label(warning, systemImage: "wifi.exclamationmark")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
 
                 if !downloadManager.activeDownloads.isEmpty {
                     Section("下載佇列 (\(downloadManager.activeDownloads.count))") {
@@ -22,15 +30,15 @@ struct DownloadsView: View {
                     }
                 }
 
-                Section("已下載影片（離線隨時看）") {
-                    if downloadManager.completedDownloads.isEmpty {
+                Section("已下載劇集資料夾（離線自動連播）") {
+                    if downloadManager.completedFolders.isEmpty {
                         VStack(spacing: 10) {
-                            Image(systemName: "arrow.down.doc")
+                            Image(systemName: "folder.badge.arrow.down")
                                 .font(.system(size: 36))
                                 .foregroundStyle(.secondary)
                             Text("尚無已下載的影片")
                                 .font(.subheadline.bold())
-                            Text("在影片詳情頁或播放器點選下載按鈕，即可將 HLS / MP4 影片快取至 iPhone 本機，無網路時也能流暢觀看。")
+                            Text("在影片詳情頁或播放器點選下載按鈕，同部劇的各集會自動歸類成資料夾，無網路時也能連續播放一整季。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -38,12 +46,16 @@ struct DownloadsView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
                     } else {
-                        ForEach(downloadManager.completedDownloads) { item in
-                            completedDownloadRow(item)
+                        ForEach(downloadManager.completedFolders) { folder in
+                            NavigationLink {
+                                DownloadFolderDetailView(folderID: folder.id)
+                            } label: {
+                                folderRow(folder)
+                            }
                         }
                         .onDelete { offsets in
                             for idx in offsets {
-                                downloadManager.delete(downloadManager.completedDownloads[idx])
+                                downloadManager.deleteFolder(downloadManager.completedFolders[idx])
                             }
                         }
                     }
@@ -69,7 +81,7 @@ struct DownloadsView: View {
         }
     }
 
-    private var storageHeaderSection: some View {
+    private var storageAndWiFiSection: some View {
         Section {
             HStack {
                 Label("本機已使用空間", systemImage: "internaldrive.fill")
@@ -79,7 +91,68 @@ struct DownloadsView: View {
                     .font(.subheadline.bold().monospacedDigit())
                     .foregroundStyle(Color.accentColor)
             }
+
+            Toggle(isOn: $downloadManager.wifiOnlyDownloads) {
+                HStack(spacing: 8) {
+                    Label("僅限 Wi-Fi 下載", systemImage: downloadManager.isOnWiFi ? "wifi" : "antenna.radiowaves.left.and.right")
+                        .font(.subheadline)
+                    Text(downloadManager.isOnWiFi ? "Wi-Fi" : "行動網路")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background((downloadManager.isOnWiFi ? Color.green : Color.orange).opacity(0.15))
+                        .foregroundStyle(downloadManager.isOnWiFi ? .green : .orange)
+                        .clipShape(Capsule())
+                }
+            }
         }
+    }
+
+    private func folderRow(_ folder: DownloadFolder) -> some View {
+        HStack(spacing: 12) {
+            Color(.secondarySystemBackground)
+                .frame(width: 52, height: 74)
+                .overlay {
+                    if let urlStr = folder.posterURL, let url = URL(string: urlStr) {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Image(systemName: "folder.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(folder.videoTitle)
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+
+                Text("已下載 \(folder.episodes.count) 集 · \(folder.sourceName)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    Label("離線可連播", systemImage: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                    if folder.totalSizeBytes > 0 {
+                        Text(folder.formattedSize)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Spacer()
+        }
+        .padding(.vertical, 4)
     }
 
     private func activeDownloadRow(_ item: DownloadItem) -> some View {
@@ -144,61 +217,87 @@ struct DownloadsView: View {
         }
         .padding(.vertical, 4)
     }
+}
 
-    private func completedDownloadRow(_ item: DownloadItem) -> some View {
-        NavigationLink {
-            PlayerScreenView(offlineDownload: item)
-        } label: {
-            HStack(spacing: 12) {
-                if let urlStr = item.posterURL, let url = URL(string: urlStr) {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Color(.secondarySystemBackground)
-                    }
-                    .frame(width: 48, height: 68)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                } else {
-                    ZStack {
-                        Color(.secondarySystemBackground)
-                        Image(systemName: "play.rectangle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(width: 48, height: 68)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
+struct DownloadFolderDetailView: View {
+    let folderID: String
+    @ObservedObject private var downloadManager = DownloadManager.shared
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.videoTitle)
-                        .font(.subheadline.bold())
-                        .lineLimit(1)
-                    Text(item.episodeTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Label("離線可播", systemImage: "checkmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                        if !item.formattedSize.isEmpty {
-                            Text(item.formattedSize)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+    private var folder: DownloadFolder? {
+        downloadManager.completedFolders.first { $0.id == folderID }
+    }
+
+    var body: some View {
+        Group {
+            if let folder = folder {
+                List {
+                    Section {
+                        NavigationLink {
+                            PlayerScreenView(offlineEpisodes: folder.episodes, startIndex: 0)
+                        } label: {
+                            HStack {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("離線連續播放全部 (\(folder.episodes.count) 集)")
+                                        .font(.subheadline.bold())
+                                    Text("總計 \(folder.formattedSize)，播完自動連播下一集")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+
+                    Section("已下載集數") {
+                        ForEach(Array(folder.episodes.enumerated()), id: \.element.id) { idx, ep in
+                            NavigationLink {
+                                PlayerScreenView(offlineEpisodes: folder.episodes, startIndex: idx)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(ep.episodeTitle)
+                                            .font(.subheadline.weight(.medium))
+                                        HStack(spacing: 8) {
+                                            Label("已離線", systemImage: "checkmark.circle.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(.green)
+                                            if !ep.formattedSize.isEmpty {
+                                                Text(ep.formattedSize)
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+
+                                    Spacer()
+
+                                    if ep.mediaKind == .directFile, let localURL = ep.resolveLocalURL() {
+                                        ShareLink(item: localURL) {
+                                            Image(systemName: "square.and.arrow.up")
+                                                .font(.subheadline)
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                        .onDelete { offsets in
+                            for idx in offsets {
+                                downloadManager.delete(folder.episodes[idx])
+                            }
                         }
                     }
                 }
-
-                Spacer()
-
-                if item.mediaKind == .directFile, let localURL = item.resolveLocalURL() {
-                    ShareLink(item: localURL) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                }
+                .navigationTitle(folder.videoTitle)
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                Text("此資料夾已清空")
+                    .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 4)
         }
     }
 }

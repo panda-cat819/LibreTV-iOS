@@ -131,6 +131,11 @@ struct SettingsView: View {
                 }
 
                 Section("偏好與資料管理") {
+                    Toggle("自動跳過片頭／片尾", isOn: Binding(
+                        get: { SkipManager.shared.globalAutoSkipEnabled },
+                        set: { SkipManager.shared.globalAutoSkipEnabled = $0 }
+                    ))
+                    Toggle("僅限 Wi-Fi 下載影片", isOn: $downloadManager.wifiOnlyDownloads)
                     Toggle("成人內容過濾 (隱藏 18+ 片源)", isOn: $sourceManager.filterAdultContent)
 
                     Button {
@@ -159,7 +164,7 @@ struct SettingsView: View {
                 }
 
                 Section("關於 PandaTV") {
-                    LabeledContent("版本", value: "1.3.0")
+                    LabeledContent("版本", value: "1.4.0")
                     LabeledContent("離線影片佔用", value: downloadManager.formattedTotalStorage)
                     Text("PandaTV 為開源獨立客戶端（基於 LibreTV 生態），不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
                         .font(.caption2)
