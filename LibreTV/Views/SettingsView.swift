@@ -105,14 +105,46 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("直播片源 (\(sourceManager.activeLiveSources.count)/\(sourceManager.liveSources.count) 啟用)") {
+                    ForEach(sourceManager.liveSources) { live in
+                        HStack {
+                            Button {
+                                sourceManager.toggleLiveSource(live)
+                            } label: {
+                                Image(systemName: live.isEnabled ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(live.isEnabled ? Color.accentColor : .secondary)
+                                    .font(.title3)
+                            }
+                            .buttonStyle(.plain)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(live.name)
+                                    .font(.subheadline.weight(.medium))
+                                Text(live.url)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .onDelete(perform: sourceManager.deleteLiveSources)
+                }
+
                 Section("偏好與資料管理") {
                     Toggle("成人內容過濾 (隱藏 18+ 片源)", isOn: $sourceManager.filterAdultContent)
+
+                    Button {
+                        sourceManager.restoreDefaultSources()
+                        showBanner("已恢復內建預設片源（39 個點播源 + 8 個直播源）")
+                    } label: {
+                        Label("恢復內建預設片源", systemImage: "arrow.counterclockwise.circle")
+                    }
 
                     if !sourceManager.sources.isEmpty {
                         Button {
                             let json = sourceManager.exportLibreTVJSON()
                             UIPasteboard.general.string = json
-                            showBanner("已將 LibreTV-SourceList v2 JSON 複製到剪貼簿")
+                            showBanner("已將 PandaTV 片源清單 JSON 複製到剪貼簿")
                         } label: {
                             Label("匯出片源 JSON（複製到剪貼簿）", systemImage: "square.and.arrow.up")
                         }
@@ -127,7 +159,7 @@ struct SettingsView: View {
                 }
 
                 Section("關於 PandaTV") {
-                    LabeledContent("版本", value: "1.1.1")
+                    LabeledContent("版本", value: "1.2.0")
                     LabeledContent("離線影片佔用", value: downloadManager.formattedTotalStorage)
                     Text("PandaTV 為開源獨立客戶端（基於 LibreTV 生態），不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
                         .font(.caption2)

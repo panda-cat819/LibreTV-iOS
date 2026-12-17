@@ -6,30 +6,36 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            HomeView(onOpenSettings: { selectedTab = 3 })
+            HomeView(onOpenSettings: { selectedTab = 4 })
                 .tabItem {
                     Label("探索", systemImage: "film.stack")
                 }
                 .tag(0)
 
+            LiveView()
+                .tabItem {
+                    Label("直播", systemImage: "tv.fill")
+                }
+                .tag(1)
+
             SearchView()
                 .tabItem {
                     Label("搜尋", systemImage: "magnifyingglass")
                 }
-                .tag(1)
+                .tag(2)
 
             DownloadsView()
                 .tabItem {
                     Label("離線下載", systemImage: "arrow.down.circle.fill")
                 }
                 .badge(downloadManager.activeDownloads.count)
-                .tag(2)
+                .tag(3)
 
             SettingsView()
                 .tabItem {
                     Label("片源設定", systemImage: "slider.horizontal.3")
                 }
-                .tag(3)
+                .tag(4)
         }
     }
 }

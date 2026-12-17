@@ -1,0 +1,257 @@
+import AVFoundation
+import AVKit
+import SwiftUI
+
+@MainActor
+final class LivePlayerController: ObservableObject {
+    let player = AVPlayer()
+    private var loadedURL: String?
+
+    func playIfNeeded(urlString: String) {
+        guard loadedURL != urlString else { return }
+        loadedURL = urlString
+        guard let url = URL(string: urlString) else { return }
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": [
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+            ]
+        ])
+        let item = AVPlayerItem(asset: asset)
+        player.replaceCurrentItem(with: item)
+        player.play()
+    }
+
+    deinit {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+}
+
+struct LivePlayerScreenView: View {
+    let channel: LiveChannel
+    @StateObject private var controller = LivePlayerController()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            NativeVideoPlayer(player: controller.player)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .background(Color.black)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 8, height: 8)
+                    Text("LIVE")
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                    Text(channel.group)
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(Capsule())
+                }
+                Text(channel.name)
+                    .font(.title3.bold())
+                Text(channel.streamURL)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+
+            Spacer()
+        }
+        .navigationTitle(channel.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            controller.playIfNeeded(urlString: channel.streamURL)
+        }
+    }
+}
+
+struct LiveView: View {
+    @ObservedObject private var sourceManager = SourceManager.shared
+
+    @State private var selectedSourceID: String?
+    @State private var channels: [LiveChannel] = []
+    @State private var selectedGroup: String = "全部"
+    @State private var searchText: String = ""
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    private var selectedSource: LiveSource? {
+        if let id = selectedSourceID,
+           let match = sourceManager.activeLiveSources.first(where: { $0.id == id }) {
+            return match
+        }
+        return sourceManager.activeLiveSources.first
+    }
+
+    private var groups: [String] {
+        var seen = Set<String>()
+        var result = ["全部"]
+        for ch in channels {
+            if seen.insert(ch.group).inserted {
+                result.append(ch.group)
+            }
+        }
+        return result
+    }
+
+    private var filteredChannels: [LiveChannel] {
+        channels.filter { ch in
+            let groupOK = (selectedGroup == "全部" || ch.group == selectedGroup)
+            let queryOK = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                ch.name.localizedCaseInsensitiveContains(searchText) ||
+                ch.group.localizedCaseInsensitiveContains(searchText)
+            return groupOK && queryOK
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !groups.isEmpty && !channels.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(groups.prefix(25), id: \.self) { group in
+                                let isSelected = selectedGroup == group
+                                Button {
+                                    selectedGroup = group
+                                } label: {
+                                    Text(group)
+                                        .font(.caption.weight(isSelected ? .bold : .regular))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
+                                        .foregroundStyle(isSelected ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                    }
+                    Divider()
+                }
+
+                if sourceManager.activeLiveSources.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "tv.slash")
+                            .font(.system(size: 40))
+                            .foregroundStyle(.secondary)
+                        Text("尚未啟用任何直播源")
+                            .font(.headline)
+                        Text("請在「片源設定」啟用或恢復預設直播源。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if isLoading && channels.isEmpty {
+                    ProgressView("載入直播頻道清單中…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let error = errorMessage, channels.isEmpty {
+                    VStack(spacing: 10) {
+                        Text(error)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("重試") {
+                            Task { await loadPlaylist() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(filteredChannels.prefix(300)) { channel in
+                        NavigationLink {
+                            LivePlayerScreenView(channel: channel)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "play.tv.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(channel.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Text(channel.group)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("直播")
+            .searchable(text: $searchText, prompt: "搜尋電視頻道名稱")
+            .toolbar {
+                if !sourceManager.activeLiveSources.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            ForEach(sourceManager.activeLiveSources) { source in
+                                Button {
+                                    selectedSourceID = source.id
+                                } label: {
+                                    HStack {
+                                        Text(source.name)
+                                        if selectedSource?.id == source.id {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(selectedSource?.name ?? "選擇直播源")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+            .task(id: selectedSource?.id) {
+                await loadPlaylist()
+            }
+        }
+    }
+
+    private func loadPlaylist() async {
+        guard let source = selectedSource, let url = URL(string: source.url) else {
+            channels = []
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        selectedGroup = "全部"
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw AppleCMSError.httpError(http.statusCode)
+            }
+            let text = String(data: data, encoding: .utf8) ?? ""
+            let parsed = LivePlaylistParser.parse(text)
+            if parsed.isEmpty {
+                errorMessage = "此直播源暫時無法解析出頻道，請切換上方其他直播源。"
+            }
+            channels = parsed
+        } catch {
+            errorMessage = "載入「\(source.name)」失敗：\(error.localizedDescription)"
+            channels = []
+        }
+        isLoading = false
+    }
+}
