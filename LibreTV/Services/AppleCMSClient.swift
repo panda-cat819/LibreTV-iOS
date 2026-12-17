@@ -23,9 +23,46 @@ struct FlexibleString: Codable {
     }
 }
 
+enum ExploreCategory: String, CaseIterable, Identifiable {
+    case latest = "最新上架"
+    case movie = "電影"
+    case drama = "電視劇"
+    case anime = "動漫"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .latest: return "sparkles"
+        case .movie: return "film"
+        case .drama: return "tv"
+        case .anime: return "wand.and.stars"
+        }
+    }
+}
+
+struct CMSCategory: Identifiable, Hashable {
+    let id: String
+    let parentID: String
+    let name: String
+}
+
+private struct CMSCategoryRaw: Decodable {
+    let type_id: FlexibleString
+    let type_pid: FlexibleString?
+    let type_name: String?
+}
+
 private struct CMSResponse: Decodable {
     let code: FlexibleString?
     let list: [CMSVodItem]?
+    let classes: [CMSCategoryRaw]?
+
+    enum CodingKeys: String, CodingKey {
+        case code
+        case list
+        case classes = "class"
+    }
 }
 
 private struct CMSVodItem: Decodable {
@@ -61,6 +98,7 @@ final class AppleCMSClient {
     static let shared = AppleCMSClient()
 
     private let session: URLSession
+    private var categoryCache: [String: [CMSCategory]] = [:]
 
     init() {
         let config = URLSessionConfiguration.default
@@ -87,17 +125,131 @@ final class AppleCMSClient {
         return try await fetchVideos(from: url, source: source)
     }
 
-    func fetchLatest(source: VideoSource, page: Int = 1) async throws -> [VideoItem] {
+    func fetchLatest(source: VideoSource, page: Int = 1, typeID: String? = nil) async throws -> [VideoItem] {
         var components = URLComponents(string: source.apiURL)
         var items = components?.queryItems ?? []
         items.append(URLQueryItem(name: "ac", value: "detail"))
         items.append(URLQueryItem(name: "pg", value: String(page)))
+        if let typeID = typeID, !typeID.isEmpty {
+            items.append(URLQueryItem(name: "t", value: typeID))
+        }
         components?.queryItems = items
 
         guard let url = components?.url else {
             throw AppleCMSError.invalidURL
         }
         return try await fetchVideos(from: url, source: source)
+    }
+
+    /// Fetches and caches the Apple CMS category table (`?ac=list`).
+    func fetchCategories(source: VideoSource) async throws -> [CMSCategory] {
+        if let cached = categoryCache[source.id], !cached.isEmpty {
+            return cached
+        }
+        var components = URLComponents(string: source.apiURL)
+        var items = components?.queryItems ?? []
+        items.append(URLQueryItem(name: "ac", value: "list"))
+        items.append(URLQueryItem(name: "pg", value: "1"))
+        components?.queryItems = items
+
+        guard let url = components?.url else {
+            throw AppleCMSError.invalidURL
+        }
+        let (data, response) = try await session.data(from: url)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw AppleCMSError.httpError(http.statusCode)
+        }
+        guard let decoded = try? JSONDecoder().decode(CMSResponse.self, from: data) else {
+            throw AppleCMSError.decodingFailed
+        }
+        let parsed: [CMSCategory] = (decoded.classes ?? []).compactMap { raw in
+            let name = (raw.type_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.type_id.value.isEmpty, !name.isEmpty else { return nil }
+            return CMSCategory(
+                id: raw.type_id.value,
+                parentID: raw.type_pid?.value ?? "0",
+                name: name
+            )
+        }
+        categoryCache[source.id] = parsed
+        return parsed
+    }
+
+    /// Fetches videos for ExploreCategory (最新上架 / 電影 / 電視劇 / 動漫) with smart Apple CMS type_id matching.
+    func fetchByCategory(source: VideoSource, category: ExploreCategory, page: Int = 1) async throws -> [VideoItem] {
+        if category == .latest {
+            return try await fetchLatest(source: source, page: page)
+        }
+
+        let allCategories = (try? await fetchCategories(source: source)) ?? []
+        let matched = matchCategories(allCategories, for: category)
+
+        // 1. Try top-level parent category first (if available)
+        if let parent = matched.first(where: { $0.parentID == "0" || $0.parentID.isEmpty }) {
+            if let videos = try? await fetchLatest(source: source, page: page, typeID: parent.id), !videos.isEmpty {
+                return videos
+            }
+        }
+
+        // 2. Fallback: query up to 3 matching subcategories in parallel (many CMS sites only store items in leaf categories)
+        let subCandidates = matched.filter { $0.parentID != "0" && !$0.parentID.isEmpty }
+        let targetIDs = Array((subCandidates.isEmpty ? matched : subCandidates).prefix(3)).map { $0.id }
+
+        if !targetIDs.isEmpty {
+            let combined: [VideoItem] = await withTaskGroup(of: [VideoItem].self) { group in
+                for tid in targetIDs {
+                    group.addTask {
+                        (try? await self.fetchLatest(source: source, page: page, typeID: tid)) ?? []
+                    }
+                }
+                var seen = Set<String>()
+                var merged: [VideoItem] = []
+                for await batch in group {
+                    for item in batch where seen.insert(item.id).inserted {
+                        merged.append(item)
+                    }
+                }
+                return merged
+            }
+            if !combined.isEmpty {
+                return combined
+            }
+        }
+
+        // 3. Final fallback: filter latest feed by category name
+        let fallback = try await fetchLatest(source: source, page: page)
+        let filtered = fallback.filter { item in
+            matchesKeyword(item.category ?? "", for: category)
+        }
+        return filtered.isEmpty ? fallback : filtered
+    }
+
+    private func matchCategories(_ categories: [CMSCategory], for category: ExploreCategory) -> [CMSCategory] {
+        categories.filter { cat in
+            matchesKeyword(cat.name, for: category)
+        }
+    }
+
+    private func matchesKeyword(_ name: String, for category: ExploreCategory) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        switch category {
+        case .latest:
+            return true
+        case .movie:
+            if trimmed.contains("解说") || trimmed.contains("解說") || trimmed.contains("预告") || trimmed.contains("預告") {
+                return false
+            }
+            let keys = ["电影", "電影", "动作片", "動作片", "喜剧片", "喜劇片", "爱情片", "愛情片", "科幻片", "恐怖片", "剧情片", "劇情片", "战争片", "戰爭片", "纪录片", "紀錄片", "动画片", "動畫片", "悬疑片", "犯罪片", "奇幻片", "惊悚片", "灾难片", "电影片"]
+            return keys.contains { trimmed.contains($0) }
+        case .drama:
+            let keys = ["连续剧", "連續劇", "电视剧", "電視劇", "国产剧", "國產劇", "大陆剧", "大陸劇", "港台剧", "港台劇", "香港剧", "台湾剧", "日韩剧", "日韓劇", "欧美剧", "歐美劇", "海外剧", "海外劇", "韩剧", "韓劇", "美剧", "美劇", "日剧", "日劇", "台剧", "台劇", "泰剧", "泰劇", "短剧", "短劇", "剧集", "劇集"]
+            return keys.contains { trimmed.contains($0) }
+        case .anime:
+            let keys = ["动漫", "動漫", "动画", "動畫", "番剧", "番劇", "国漫", "國漫", "日漫", "欧美动漫", "日本动漫", "国产动漫", "港台动漫", "海外动漫", "里番", "新番"]
+            return keys.contains { trimmed.contains($0) }
+        }
     }
 
     func fetchDetail(source: VideoSource, vodID: String) async throws -> VideoItem? {

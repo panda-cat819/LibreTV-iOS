@@ -52,7 +52,10 @@ struct SearchView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal)
 
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 12)], spacing: 16) {
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
+                                spacing: 18
+                            ) {
                                 ForEach(results) { aggregated in
                                     NavigationLink {
                                         VideoDetailView(
@@ -68,7 +71,7 @@ struct SearchView: View {
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.horizontal)
+                            .padding(.horizontal, 16)
                         }
                         .padding(.vertical)
                     }

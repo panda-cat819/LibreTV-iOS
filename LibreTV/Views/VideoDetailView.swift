@@ -72,13 +72,17 @@ struct VideoDetailView: View {
     private var headerSection: some View {
         HStack(alignment: .top, spacing: 14) {
             if let urlStr = currentVideo.posterURL, let url = URL(string: urlStr) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color(.secondarySystemBackground)
-                }
-                .frame(width: 112, height: 162)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                Color(.secondarySystemBackground)
+                    .frame(width: 112, height: 162)
+                    .overlay {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            ProgressView()
+                        }
+                    }
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             VStack(alignment: .leading, spacing: 6) {

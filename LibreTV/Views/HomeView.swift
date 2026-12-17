@@ -7,9 +7,14 @@ struct HomeView: View {
     @ObservedObject private var historyManager = HistoryManager.shared
 
     @State private var selectedSourceID: String?
-    @State private var latestVideos: [VideoItem] = []
+    @State private var selectedCategory: ExploreCategory = .latest
+    @State private var videos: [VideoItem] = []
+    @State private var currentPage = 1
     @State private var isLoading = false
+    @State private var isLoadingMore = false
     @State private var errorMessage: String?
+
+    private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
 
     private var selectedSource: VideoSource? {
         if let id = selectedSourceID,
@@ -19,10 +24,14 @@ struct HomeView: View {
         return sourceManager.activeSources.first
     }
 
+    private var loadTaskKey: String {
+        "\(selectedSource?.id ?? "none")_\(selectedCategory.rawValue)"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 22) {
                     if !historyManager.items.isEmpty {
                         continueWatchingSection
                     }
@@ -30,23 +39,59 @@ struct HomeView: View {
                     if sourceManager.activeSources.isEmpty {
                         emptySourcesCard
                     } else {
-                        latestUpdatesSection
+                        exploreFeedSection
                     }
                 }
-                .padding(.vertical)
+                .padding(.vertical, 12)
             }
-            .navigationTitle("LibreTV")
+            .navigationTitle("PandaTV")
+            .toolbar {
+                if sourceManager.activeSources.count > 1 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        sourcePickerMenu
+                    }
+                }
+            }
             .refreshable {
-                await loadLatest()
+                await loadInitial()
             }
-            .task(id: selectedSource?.id) {
-                await loadLatest()
+            .task(id: loadTaskKey) {
+                await loadInitial()
             }
         }
     }
 
+    private var sourcePickerMenu: some View {
+        Menu {
+            ForEach(sourceManager.activeSources) { source in
+                Button {
+                    selectedSourceID = source.id
+                } label: {
+                    HStack {
+                        Text(source.name)
+                        if selectedSource?.id == source.id {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(selectedSource?.name ?? "選擇片源")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color(.secondarySystemBackground))
+            .clipShape(Capsule())
+        }
+    }
+
     private var continueWatchingSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("繼續觀看")
                     .font(.title3.bold())
@@ -57,10 +102,10 @@ struct HomeView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(historyManager.items.prefix(10)) { item in
                         NavigationLink {
                             if let group = item.video.playGroups.first(where: { $0.name == item.groupName }) ?? item.video.preferredPlayGroup {
@@ -75,23 +120,23 @@ struct HomeView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 VideoCardView(video: item.video)
-                                    .frame(width: 120)
+                                    .frame(width: 112)
 
                                 ProgressView(value: item.progressRatio)
                                     .tint(.accentColor)
-                                    .frame(width: 120)
+                                    .frame(width: 112)
 
                                 Text("\(item.episodeTitle) · \(item.formattedPosition)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
-                                    .frame(width: 120, alignment: .leading)
+                                    .frame(width: 112, alignment: .leading)
                             }
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -105,7 +150,7 @@ struct HomeView: View {
             Text("尚未設定點播片源")
                 .font(.headline)
 
-            Text("LibreTV iOS 為純單機 App，不內建任何版權影片。\n請前往「片源設定」新增 Apple CMS 接口，或直接匯入 LibreTV / TVBox 訂閱清單。")
+            Text("PandaTV 為純單機 App，不內建任何版權影片。\n請前往「片源設定」新增 Apple CMS 接口，或直接匯入 LibreTV / TVBox 訂閱清單。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -124,62 +169,54 @@ struct HomeView: View {
         .padding(24)
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal)
+        .padding(.horizontal, 16)
     }
 
-    private var latestUpdatesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("最新上架")
-                    .font(.title3.bold())
-                Spacer()
-                if sourceManager.activeSources.count > 1 {
-                    Menu {
-                        ForEach(sourceManager.activeSources) { source in
-                            Button {
-                                selectedSourceID = source.id
-                            } label: {
-                                HStack {
-                                    Text(source.name)
-                                    if selectedSource?.id == source.id {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
+    private var exploreFeedSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Category pills: 最新上架 / 電影 / 電視劇 / 動漫
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(ExploreCategory.allCases) { category in
+                        let isSelected = selectedCategory == category
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedCategory = category
                             }
+                        } label: {
+                            Label(category.rawValue, systemImage: category.systemImage)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
+                                .foregroundStyle(isSelected ? .white : .primary)
+                                .clipShape(Capsule())
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(selectedSource?.name ?? "選擇片源")
-                                .font(.subheadline)
-                            Image(systemName: "chevron.down")
-                                .font(.caption)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(Capsule())
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal)
 
-            if isLoading && latestVideos.isEmpty {
-                ProgressView("載入最新影片中…")
-                    .frame(maxWidth: .infinity, minHeight: 200)
-            } else if let error = errorMessage, latestVideos.isEmpty {
+            if isLoading && videos.isEmpty {
+                ProgressView("載入「\(selectedCategory.rawValue)」中…")
+                    .frame(maxWidth: .infinity, minHeight: 220)
+            } else if let error = errorMessage, videos.isEmpty {
                 VStack(spacing: 10) {
                     Text(error)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                     Button("重試") {
-                        Task { await loadLatest() }
+                        Task { await loadInitial() }
                     }
                     .buttonStyle(.bordered)
                 }
-                .frame(maxWidth: .infinity, minHeight: 160)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, minHeight: 180)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 12)], spacing: 16) {
-                    ForEach(latestVideos) { video in
+                LazyVGrid(columns: gridColumns, spacing: 18) {
+                    ForEach(videos) { video in
                         NavigationLink {
                             VideoDetailView(video: video, variants: [video])
                         } label: {
@@ -188,23 +225,72 @@ struct HomeView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 16)
+
+                if !videos.isEmpty {
+                    HStack {
+                        Spacer()
+                        if isLoadingMore {
+                            ProgressView()
+                                .padding(.vertical, 10)
+                        } else {
+                            Button {
+                                Task { await loadMore() }
+                            } label: {
+                                Label("載入更多", systemImage: "arrow.down.circle")
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 10)
+                                    .background(Color(.secondarySystemBackground))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
+                }
             }
         }
     }
 
-    private func loadLatest() async {
+    private func loadInitial() async {
         guard let source = selectedSource else {
-            latestVideos = []
+            videos = []
             return
         }
         isLoading = true
         errorMessage = nil
+        currentPage = 1
         do {
-            latestVideos = try await AppleCMSClient.shared.fetchLatest(source: source, page: 1)
+            videos = try await AppleCMSClient.shared.fetchByCategory(
+                source: source,
+                category: selectedCategory,
+                page: 1
+            )
         } catch {
-            errorMessage = "無法從 \(source.name) 取得列表：\(error.localizedDescription)"
+            errorMessage = "無法從 \(source.name) 取得「\(selectedCategory.rawValue)」：\(error.localizedDescription)"
         }
         isLoading = false
+    }
+
+    private func loadMore() async {
+        guard let source = selectedSource, !isLoadingMore else { return }
+        isLoadingMore = true
+        let nextPage = currentPage + 1
+        if let batch = try? await AppleCMSClient.shared.fetchByCategory(
+            source: source,
+            category: selectedCategory,
+            page: nextPage
+        ), !batch.isEmpty {
+            let existingIDs = Set(videos.map { $0.id })
+            let uniqueNew = batch.filter { !existingIDs.contains($0.id) }
+            if !uniqueNew.isEmpty {
+                videos.append(contentsOf: uniqueNew)
+                currentPage = nextPage
+            }
+        }
+        isLoadingMore = false
     }
 }

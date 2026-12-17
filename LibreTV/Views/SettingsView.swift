@@ -126,10 +126,10 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("關於 LibreTV iOS") {
-                    LabeledContent("版本", value: "1.0.0")
+                Section("關於 PandaTV") {
+                    LabeledContent("版本", value: "1.1.0")
                     LabeledContent("離線影片佔用", value: downloadManager.formattedTotalStorage)
-                    Text("本應用為開源獨立客戶端，不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
+                    Text("PandaTV 為開源獨立客戶端（基於 LibreTV 生態），不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
