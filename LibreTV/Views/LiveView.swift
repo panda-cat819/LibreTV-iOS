@@ -3,13 +3,16 @@ import AVKit
 import SwiftUI
 
 @MainActor
-final class LivePlayerController: ObservableObject {
+final class LivePlayerController: ObservableObject, ManagedMediaPlayer {
     let player = AVPlayer()
+    var isInFullScreen = false
+    var isInPiP = false
     private var loadedURL: String?
 
     func playIfNeeded(urlString: String) {
         guard loadedURL != urlString else { return }
         loadedURL = urlString
+        ActivePlayerRegistry.shared.activate(self)
         guard let url = URL(string: urlString) else { return }
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": [
@@ -21,6 +24,13 @@ final class LivePlayerController: ObservableObject {
         player.play()
     }
 
+    func stopImmediately() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        loadedURL = nil
+        ActivePlayerRegistry.shared.deactivate(self)
+    }
+
     deinit {
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -30,44 +40,70 @@ final class LivePlayerController: ObservableObject {
 struct LivePlayerScreenView: View {
     let channel: LiveChannel
     @StateObject private var controller = LivePlayerController()
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var isLandscape: Bool {
+        verticalSizeClass == .compact
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            NativeVideoPlayer(player: controller.player)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .background(Color.black)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 8, height: 8)
-                    Text("LIVE")
-                        .font(.caption.bold())
-                        .foregroundStyle(.red)
-                    Text(channel.group)
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(Capsule())
+            NativeVideoPlayer(
+                player: controller.player,
+                onFullScreenChange: { active in
+                    controller.isInFullScreen = active
+                },
+                onPiPChange: { active in
+                    controller.isInPiP = active
                 }
-                Text(channel.name)
-                    .font(.title3.bold())
-                Text(channel.streamURL)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            )
+            .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
+            .aspectRatio(isLandscape ? nil : (16 / 9), contentMode: .fit)
+            .background(Color.black)
+            .ignoresSafeArea(isLandscape ? .all : [])
 
-            Spacer()
+            if !isLandscape {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 8, height: 8)
+                        Text("LIVE")
+                            .font(.caption.bold())
+                            .foregroundStyle(.red)
+                        Text(channel.group)
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(Capsule())
+                    }
+                    Text(channel.name)
+                        .font(.title3.bold())
+                    Text(channel.streamURL)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+
+                Spacer()
+            }
         }
+        .background(isLandscape ? Color.black : Color(.systemBackground))
         .navigationTitle(channel.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(isLandscape ? .hidden : .visible, for: .navigationBar)
+        .toolbar(isLandscape ? .hidden : .visible, for: .tabBar)
+        .statusBarHidden(isLandscape)
         .onAppear {
             controller.playIfNeeded(urlString: channel.streamURL)
+        }
+        .onDisappear {
+            if !controller.isInFullScreen && !controller.isInPiP {
+                controller.stopImmediately()
+            }
         }
     }
 }

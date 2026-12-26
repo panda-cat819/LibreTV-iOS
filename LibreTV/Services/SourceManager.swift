@@ -15,6 +15,11 @@ final class SourceManager: ObservableObject {
     }
     @Published var latencyMap: [String: Int] = [:]
     @Published var testingSourceIDs: Set<String> = []
+    @Published var proxyPrefixURL: String = "" {
+        didSet {
+            UserDefaults.standard.set(proxyPrefixURL, forKey: Keys.proxyPrefix)
+        }
+    }
 
     private enum Keys {
         static let sources = "libretv_sources_v1"
@@ -22,6 +27,7 @@ final class SourceManager: ObservableObject {
         static let subscriptions = "libretv_subscriptions_v1"
         static let filterAdult = "libretv_filter_adult_v1"
         static let seededDefaultsV13 = "pandatv_seeded_defaults_v1_3"
+        static let proxyPrefix = "pandatv_proxy_prefix_url_v1"
     }
 
     /// Pinned Top 4 first (牛牛资源, 无尽资源, 爱奇艺资源, 魔都动漫), followed by deduplicated & consolidated sources.
@@ -276,8 +282,38 @@ final class SourceManager: ObservableObject {
         if UserDefaults.standard.object(forKey: Keys.filterAdult) != nil {
             filterAdultContent = UserDefaults.standard.bool(forKey: Keys.filterAdult)
         }
+        proxyPrefixURL = UserDefaults.standard.string(forKey: Keys.proxyPrefix) ?? ""
         load()
         seedDefaultsIfNeeded()
+    }
+
+    /// Disables all sources that timed out (-1) in the latest latency test; returns count disabled.
+    @discardableResult
+    func disableTimedOutSources() -> Int {
+        var count = 0
+        for idx in sources.indices {
+            if let ms = latencyMap[sources[idx].id], ms < 0, sources[idx].isEnabled {
+                sources[idx].isEnabled = false
+                count += 1
+            }
+        }
+        if count > 0 { save() }
+        return count
+    }
+
+    /// Sorts sources so fastest reachable sources appear at the top (timed-out & untested at bottom).
+    func sortSourcesByLatency() {
+        sources.sort { lhs, rhs in
+            let l = latencyMap[lhs.id] ?? Int.max
+            let r = latencyMap[rhs.id] ?? Int.max
+            let lScore = l >= 0 ? l : (Int.max - 1)
+            let rScore = r >= 0 ? r : (Int.max - 1)
+            if lScore != rScore {
+                return lScore < rScore
+            }
+            return lhs.isEnabled && !rhs.isEnabled
+        }
+        save()
     }
 
     func seedDefaultsIfNeeded() {

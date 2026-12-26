@@ -77,6 +77,29 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    if !sourceManager.latencyMap.isEmpty {
+                        HStack(spacing: 10) {
+                            Button {
+                                let count = sourceManager.disableTimedOutSources()
+                                showBanner(count > 0 ? "已自動停用 \(count) 個逾時片源" : "目前沒有已啟用的逾時片源")
+                            } label: {
+                                Label("停用逾時源", systemImage: "wifi.slash")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                sourceManager.sortSourcesByLatency()
+                                showBanner("已將連線最快的片源排到最上方")
+                            } label: {
+                                Label("按速度排序", systemImage: "arrow.up.arrow.down")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
                     if sourceManager.sources.isEmpty {
                         Text("目前尚無任何點播源，請從上方匯入或手動新增。")
                             .font(.caption)
@@ -103,6 +126,25 @@ struct SettingsView: View {
                             .disabled(isTestingLatency)
                         }
                     }
+                }
+
+                Section {
+                    TextField("https://你的反代網域/?url=（選填，留空直連）", text: $sourceManager.proxyPrefixURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.footnote)
+                    if !sourceManager.proxyPrefixURL.isEmpty {
+                        Button("清除反代網址（改回直連）", role: .destructive) {
+                            sourceManager.proxyPrefixURL = ""
+                            showBanner("已切換回直連模式")
+                        }
+                        .font(.caption)
+                    }
+                } header: {
+                    Text("內地直連優化 / 自訂反代中轉")
+                } footer: {
+                    Text("在內地網路若大部分片源逾時，可先點上方「一鍵測活 → 停用逾時源」只留可直連片源；或填入自架 Cloudflare Worker 反代前綴加速連線。")
                 }
 
                 Section("直播片源 (\(sourceManager.activeLiveSources.count)/\(sourceManager.liveSources.count) 啟用)") {
@@ -164,7 +206,7 @@ struct SettingsView: View {
                 }
 
                 Section("關於 PandaTV") {
-                    LabeledContent("版本", value: "1.4.1")
+                    LabeledContent("版本", value: "1.5.0")
                     LabeledContent("離線影片佔用", value: downloadManager.formattedTotalStorage)
                     Text("PandaTV 為開源獨立客戶端（基於 LibreTV 生態），不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
                         .font(.caption2)

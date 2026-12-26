@@ -118,22 +118,44 @@ final class AppleCMSClient {
     static let shared = AppleCMSClient()
 
     private let session: URLSession
+    private let fastSession: URLSession
     private var categoryCache: [String: [CMSCategory]] = [:]
 
     init() {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 20
-        config.httpAdditionalHeaders = [
+        let headers = [
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
             "Accept": "application/json, text/plain, */*"
         ]
+
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 16
+        config.httpAdditionalHeaders = headers
         self.session = URLSession(configuration: config)
+
+        let fastConfig = URLSessionConfiguration.default
+        fastConfig.timeoutIntervalForRequest = 6
+        fastConfig.timeoutIntervalForResource = 8
+        fastConfig.httpAdditionalHeaders = headers
+        self.fastSession = URLSession(configuration: fastConfig)
+    }
+
+    /// Optionally routes API URLs through a user-configured reverse proxy / Cloudflare Worker prefix.
+    private func resolveRequestURL(_ targetURL: URL) -> URL {
+        let rawPrefix = (UserDefaults.standard.string(forKey: "pandatv_proxy_prefix_url_v1") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPrefix.isEmpty,
+              let encoded = targetURL.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let proxied = URL(string: rawPrefix + encoded) else {
+            return targetURL
+        }
+        return proxied
     }
 
     func search(source: VideoSource, query: String, page: Int = 1) async throws -> [VideoItem] {
         var lastError: Error = AppleCMSError.invalidURL
-        for candidate in source.allCandidateURLs {
+        // Limit to primary + first backup during search so dead mirrors never stall results
+        for candidate in source.allCandidateURLs.prefix(2) {
             var components = URLComponents(string: candidate)
             var items = components?.queryItems ?? []
             items.append(URLQueryItem(name: "ac", value: "detail"))
@@ -142,12 +164,40 @@ final class AppleCMSClient {
             components?.queryItems = items
             guard let url = components?.url else { continue }
             do {
-                return try await fetchVideos(from: url, source: source)
+                return try await fetchVideos(from: url, source: source, useFastSession: true)
             } catch {
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// Streams search results incrementally as each source finishes (instant UI results even if some sources are blocked).
+    func searchStream(sources: [VideoSource], query: String) -> AsyncStream<(String, [VideoItem])> {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AsyncStream { continuation in
+            guard !trimmed.isEmpty, !sources.isEmpty else {
+                continuation.finish()
+                return
+            }
+            let task = Task {
+                await withTaskGroup(of: (String, [VideoItem]).self) { group in
+                    for source in sources {
+                        group.addTask {
+                            let items = (try? await self.search(source: source, query: trimmed)) ?? []
+                            return (source.name, items)
+                        }
+                    }
+                    for await batch in group {
+                        continuation.yield(batch)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     func fetchLatest(
@@ -193,7 +243,7 @@ final class AppleCMSClient {
             components?.queryItems = items
             guard let url = components?.url else { continue }
             do {
-                let (data, response) = try await session.data(from: url)
+                let (data, response) = try await session.data(from: resolveRequestURL(url))
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     throw AppleCMSError.httpError(http.statusCode)
                 }
@@ -379,7 +429,7 @@ final class AppleCMSClient {
 
             let start = Date()
             do {
-                let (data, response) = try await session.data(from: url)
+                let (data, response) = try await fastSession.data(from: resolveRequestURL(url))
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
                     return Int(Date().timeIntervalSince(start) * 1000)
                 }
@@ -390,8 +440,9 @@ final class AppleCMSClient {
         return nil
     }
 
-    private func fetchVideos(from url: URL, source: VideoSource) async throws -> [VideoItem] {
-        let (data, response) = try await session.data(from: url)
+    private func fetchVideos(from url: URL, source: VideoSource, useFastSession: Bool = false) async throws -> [VideoItem] {
+        let activeSession = useFastSession ? fastSession : session
+        let (data, response) = try await activeSession.data(from: resolveRequestURL(url))
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw AppleCMSError.httpError(http.statusCode)
         }
