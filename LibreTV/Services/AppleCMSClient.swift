@@ -294,7 +294,16 @@ final class AppleCMSClient {
     ) async throws -> [VideoItem] {
         let fetched: [VideoItem]
         if category == .latest {
-            fetched = try await fetchLatest(source: source, page: page, sort: sort)
+            let raw = try await fetchLatest(source: source, page: page, sort: sort)
+            var filtered = raw.filter { isAllowedInLatest($0) }
+            if filtered.count < 8,
+               let nextRaw = try? await fetchLatest(source: source, page: page + 1, sort: sort) {
+                var seen = Set(filtered.map { $0.id })
+                for item in nextRaw where isAllowedInLatest(item) && seen.insert(item.id).inserted {
+                    filtered.append(item)
+                }
+            }
+            fetched = filtered
         } else {
             fetched = try await fetchFilteredCategory(source: source, category: category, sort: sort, page: page)
         }
@@ -432,6 +441,23 @@ final class AppleCMSClient {
         default:
             return []
         }
+    }
+
+    private func isAllowedInLatest(_ item: VideoItem) -> Bool {
+        let cat = (item.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cat.isEmpty else { return true }
+        let excluded = [
+            "体育", "體育", "足球", "篮球", "籃球", "网球", "網球", "斯诺克", "赛事", "賽事",
+            "综艺", "綜藝", "真人秀", "脱口秀", "脫口秀", "晚会", "晚會",
+            "解说", "解說", "预告", "預告", "资讯", "資訊", "新闻", "新聞",
+            "伦理", "倫理", "福利", "写真", "寫真", "音乐", "音樂", "演唱会", "演唱會"
+        ]
+        if excluded.contains(where: { cat.contains($0) }) {
+            return false
+        }
+        return matchesKeyword(cat, for: .movie)
+            || matchesKeyword(cat, for: .drama)
+            || matchesKeyword(cat, for: .anime)
     }
 
     private func matchCategories(_ categories: [CMSCategory], for category: ExploreCategory) -> [CMSCategory] {
