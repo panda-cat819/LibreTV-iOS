@@ -280,7 +280,8 @@ final class CloudSyncManager: ObservableObject {
         }
         var recordsJson = encodeJSONString(cloudRecords) ?? "{}"
         if recordsJson.utf8.count > 280_000 {
-            let trimmed = Dictionary(uniqueKeysWithValues: cloudRecords.sorted { $0.value.updatedAtMillis > $1.value.updatedAtMillis }.prefix(60))
+            let sortedPairs = cloudRecords.sorted { $0.value.updatedAtMillis > $1.value.updatedAtMillis }
+            let trimmed = Dictionary(uniqueKeysWithValues: Array(sortedPairs.prefix(60)))
             recordsJson = encodeJSONString(trimmed) ?? "{}"
         }
 
