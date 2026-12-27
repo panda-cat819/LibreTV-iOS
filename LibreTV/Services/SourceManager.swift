@@ -216,20 +216,21 @@ final class SourceManager: ObservableObject {
         VideoSource(name: "厂长资源", apiURL: "https://api.changzhang.tv/api.php/provide/vod"),
         VideoSource(name: "奇乐影视", apiURL: "https://www.qlys.cc/api.php/provide/vod"),
         VideoSource(name: "极剧资源", apiURL: "http://caiji.jjzyapi.com/api.php/provide/vod"),
-        VideoSource(name: "嘀嘀影视", apiURL: "https://dd.jzcbed.xyz/api.php/provide/vod"),
-
-        // --- Adult-tagged Sources (hidden while Adult Content Filter is enabled) ---
-        VideoSource(name: "辣椒资源", apiURL: "http://apilj.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "鲨鱼资源", apiURL: "https://shayuapi.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "155资源", apiURL: "https://155api.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "蕃茄资源", apiURL: "https://fqzy.me/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "精品资源", apiURL: "https://www.jingpinx.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "玉兔资源", apiURL: "https://apiyutu.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "lsb资源", apiURL: "https://apilsbzy1.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "秒播资源", apiURL: "https://api.zeqaht.com/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "滴滴资源", apiURL: "https://api.ddapi.cc/api.php/provide/vod", isAdult: true, isEnabled: false),
-        VideoSource(name: "乐播资源", apiURL: "https://lbapi9.com/api.php/provide/vod", isAdult: true, isEnabled: false)
+        VideoSource(name: "嘀嘀影视", apiURL: "https://dd.jzcbed.xyz/api.php/provide/vod")
     ]
+
+    private static let removedAdultURLKeys: Set<String> = Set([
+        "http://apilj.com/api.php/provide/vod",
+        "https://shayuapi.com/api.php/provide/vod",
+        "https://155api.com/api.php/provide/vod",
+        "https://fqzy.me/api.php/provide/vod",
+        "https://www.jingpinx.com/api.php/provide/vod",
+        "https://apiyutu.com/api.php/provide/vod",
+        "https://apilsbzy1.com/api.php/provide/vod",
+        "https://api.zeqaht.com/api.php/provide/vod",
+        "https://api.ddapi.cc/api.php/provide/vod",
+        "https://lbapi9.com/api.php/provide/vod"
+    ].map(canonicalURLKey))
 
     static let defaultLiveSources: [LiveSource] = [
         LiveSource(name: "聚合直播（每日自动更新）", url: "https://raw.githubusercontent.com/erxuw196/libretv-sources/main/live/merged.m3u"),
@@ -285,6 +286,15 @@ final class SourceManager: ObservableObject {
         proxyPrefixURL = UserDefaults.standard.string(forKey: Keys.proxyPrefix) ?? ""
         load()
         seedDefaultsIfNeeded()
+        removeLegacyAdultPresetsIfNeeded()
+    }
+
+    private func removeLegacyAdultPresetsIfNeeded() {
+        let before = sources.count
+        sources.removeAll { Self.removedAdultURLKeys.contains(Self.canonicalURLKey($0.apiURL)) }
+        if sources.count != before {
+            save()
+        }
     }
 
     /// Disables all sources that timed out (-1) in the latest latency test; returns count disabled.
