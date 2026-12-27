@@ -166,12 +166,142 @@ final class AppleCMSClient {
             components?.queryItems = items
             guard let url = components?.url else { continue }
             do {
-                return try await fetchVideos(from: url, source: source, useFastSession: true)
+                let raw = try await fetchVideos(from: url, source: source, useFastSession: true)
+                return raw.filter { Self.matchesSearchQuery($0, query: query) }
             } catch {
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// Searches across active sources to discover playable alternative sources for the same show title
+    /// (used for Watch History dead-source recovery & Detail Page source switcher).
+    func findAlternativeSources(
+        for title: String,
+        sources: [VideoSource],
+        excludingSourceID: String? = nil
+    ) async -> [VideoItem] {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !sources.isEmpty else { return [] }
+        let targetNorm = Self.normalizeSearchText(trimmed)
+        let candidates = Array(sources.filter { $0.id != excludingSourceID }.prefix(15))
+
+        return await withTaskGroup(of: VideoItem?.self) { group in
+            for src in candidates {
+                group.addTask {
+                    guard let hits = try? await self.search(source: src, query: trimmed), !hits.isEmpty else {
+                        return nil
+                    }
+                    // Prefer exact normalized title match, then contains match with playable episodes
+                    let exact = hits.first(where: {
+                        Self.normalizeSearchText($0.title) == targetNorm && !$0.playGroups.isEmpty
+                    }) ?? hits.first(where: { Self.normalizeSearchText($0.title) == targetNorm })
+
+                    if let match = exact {
+                        if match.playGroups.isEmpty, let full = try? await self.fetchDetail(source: src, vodID: match.vodID) {
+                            return full
+                        }
+                        return match
+                    }
+
+                    if let fuzzy = hits.first(where: {
+                        let norm = Self.normalizeSearchText($0.title)
+                        return (norm.contains(targetNorm) || targetNorm.contains(norm)) && !$0.playGroups.isEmpty
+                    }) {
+                        return fuzzy
+                    }
+                    return nil
+                }
+            }
+            var found: [VideoItem] = []
+            var seenSources = Set<String>()
+            for await match in group {
+                if let item = match, seenSources.insert(item.sourceID).inserted {
+                    found.append(item)
+                }
+            }
+            return found
+        }
+    }
+
+    /// Normalizes text for Traditional/Simplified Chinese & punctuation-insensitive search matching.
+    static func normalizeSearchText(_ text: String) -> String {
+        let simplified = text.applyingTransform(.init("Hant-Hans"), reverse: false) ?? text
+        let lowered = simplified.lowercased()
+        let allowed = CharacterSet.alphanumerics
+        return lowered.unicodeScalars.filter { allowed.contains($0) }.map { String($0) }.joined()
+    }
+
+    /// Filters out irrelevant results returned by broken CMS endpoints that ignore `wd=`.
+    static func matchesSearchQuery(_ video: VideoItem, query: String) -> Bool {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuery.isEmpty else { return true }
+
+        let normQuery = normalizeSearchText(trimmedQuery)
+        guard !normQuery.isEmpty else { return true }
+
+        let normTitle = normalizeSearchText(video.title)
+        if normTitle.contains(normQuery) || normQuery.contains(normTitle) && normTitle.count >= 2 {
+            return true
+        }
+
+        // Multi-token match (e.g. "哈利 波特" or "Harry Potter")
+        let tokens = trimmedQuery
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .map { normalizeSearchText($0) }
+            .filter { !$0.isEmpty }
+        if tokens.count > 1 && tokens.allSatisfy({ normTitle.contains($0) }) {
+            return true
+        }
+
+        // Check actors / director for exact query match
+        if let actors = video.actors, normalizeSearchText(actors).contains(normQuery) {
+            return true
+        }
+        if let director = video.director, normalizeSearchText(director).contains(normQuery) {
+            return true
+        }
+
+        // Fuzzy character overlap for longer CJK queries (>= 3 chars): require >= 70% characters present in title
+        if normQuery.count >= 3 {
+            let titleChars = Set(normTitle)
+            let matchedCount = normQuery.filter { titleChars.contains($0) }.count
+            if Double(matchedCount) / Double(normQuery.count) >= 0.72 {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func searchRelevanceScore(_ video: VideoItem, query: String) -> Int {
+        let normQuery = normalizeSearchText(query)
+        let normTitle = normalizeSearchText(video.title)
+        guard !normQuery.isEmpty else { return 0 }
+
+        if normTitle == normQuery { return 1000 }
+        if normTitle.hasPrefix(normQuery) { return 850 }
+        if normTitle.contains(normQuery) { return 700 }
+        let tokens = query
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .map { normalizeSearchText($0) }
+            .filter { !$0.isEmpty }
+        if !tokens.isEmpty && tokens.allSatisfy({ normTitle.contains($0) }) { return 550 }
+        if let actors = video.actors, normalizeSearchText(actors).contains(normQuery) { return 300 }
+        if let director = video.director, normalizeSearchText(director).contains(normQuery) { return 250 }
+        return 100
+    }
+
+    static func aggregateSearchResults(_ videos: [VideoItem], query: String) -> [AggregatedVideo] {
+        let filtered = videos.filter { matchesSearchQuery($0, query: query) }
+        let aggregated = aggregate(filtered)
+        return aggregated.sorted { lhs, rhs in
+            let ls = searchRelevanceScore(lhs.primary, query: query)
+            let rs = searchRelevanceScore(rhs.primary, query: query)
+            if ls != rs { return ls > rs }
+            if lhs.sourceCount != rhs.sourceCount { return lhs.sourceCount > rhs.sourceCount }
+            return lhs.primary.releaseYearInt > rhs.primary.releaseYearInt
+        }
     }
 
     /// Streams search results incrementally as each source finishes (instant UI results even if some sources are blocked).

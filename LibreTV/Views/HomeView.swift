@@ -261,7 +261,11 @@ struct HomeView: View {
                     selectedSourceID = source.id
                 } label: {
                     HStack {
-                        Text(source.name)
+                        let speedText: String = {
+                            guard let ms = sourceManager.latencyMap[source.id] else { return "" }
+                            return ms < 0 ? " · 逾時" : " · \(ms)ms"
+                        }()
+                        Text("\(source.name)\(speedText)")
                         if selectedSource?.id == source.id {
                             Image(systemName: "checkmark")
                         }
@@ -300,8 +304,10 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(historyManager.items.prefix(10)) { item in
+                        let hasLiveSource = sourceManager.activeSources.contains(where: { $0.id == item.video.sourceID })
                         NavigationLink {
-                            if let group = item.video.playGroups.first(where: { $0.name == item.groupName }) ?? item.video.preferredPlayGroup {
+                            if hasLiveSource,
+                               let group = item.video.playGroups.first(where: { $0.name == item.groupName }) ?? item.video.preferredPlayGroup {
                                 PlayerScreenView(
                                     video: item.video,
                                     group: group,

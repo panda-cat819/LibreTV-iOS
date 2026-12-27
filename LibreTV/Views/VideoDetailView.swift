@@ -2,8 +2,9 @@ import SwiftUI
 
 struct VideoDetailView: View {
     @State private var currentVideo: VideoItem
-    let variants: [VideoItem]
+    @State private var allVariants: [VideoItem]
 
+    @ObservedObject private var sourceManager = SourceManager.shared
     @ObservedObject private var downloadManager = DownloadManager.shared
     @ObservedObject private var favoritesManager = FavoritesManager.shared
     @ObservedObject private var historyManager = HistoryManager.shared
@@ -11,11 +12,14 @@ struct VideoDetailView: View {
     @State private var isBatchDownloadMode = false
     @State private var selectedEpisodeIDs: Set<String> = []
     @State private var isRefreshingDetail = false
+    @State private var isSearchingAlternatives = false
+    @State private var isPingingSources = false
     @State private var toastMessage: String?
 
     init(video: VideoItem, variants: [VideoItem]) {
         self._currentVideo = State(initialValue: video)
-        self.variants = variants.isEmpty ? [video] : variants
+        let list = variants.isEmpty ? [video] : variants
+        self._allVariants = State(initialValue: list)
     }
 
     private var activeGroup: PlaySourceGroup? {
@@ -33,9 +37,7 @@ struct VideoDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 headerSection
 
-                if variants.count > 1 {
-                    sourceSwitcherSection
-                }
+                sourceSwitcherSection
 
                 if currentVideo.playGroups.count > 1 {
                     playGroupPickerSection
@@ -177,25 +179,65 @@ struct VideoDetailView: View {
 
     private var sourceSwitcherSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("切換片源（共 \(variants.count) 個）")
-                .font(.headline)
+            HStack {
+                Text("切換片源（共 \(allVariants.count) 個）")
+                    .font(.headline)
+                if isSearchingAlternatives {
+                    ProgressView().scaleEffect(0.75)
+                }
+                Spacer()
+                Button {
+                    Task { await discoverAlternativeSources(force: true) }
+                } label: {
+                    Label("搜尋其他片源", systemImage: "magnifyingglass")
+                        .font(.caption.weight(.medium))
+                }
+                .disabled(isSearchingAlternatives)
+
+                Button {
+                    Task { await pingVariantSources(force: true) }
+                } label: {
+                    Label(isPingingSources ? "測速中" : "測速", systemImage: "speedometer")
+                        .font(.caption.weight(.medium))
+                }
+                .disabled(isPingingSources)
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(variants) { variant in
+                    ForEach(allVariants) { variant in
                         let isSelected = variant.id == currentVideo.id
+                        let ms = sourceManager.latencyMap[variant.sourceID]
                         Button {
                             currentVideo = variant
                             selectedGroupIndex = 0
                             selectedEpisodeIDs.removeAll()
+                            Task { await loadDetailIfNeeded(for: variant) }
                         } label: {
-                            Text(variant.sourceName)
-                                .font(.caption.weight(isSelected ? .bold : .regular))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
-                                .foregroundStyle(isSelected ? .white : .primary)
-                                .clipShape(Capsule())
+                            HStack(spacing: 5) {
+                                Text(variant.sourceName)
+                                if let ms {
+                                    Text(ms < 0 ? "逾時" : "\(ms)ms")
+                                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            isSelected
+                                                ? Color.white.opacity(0.22)
+                                                : (ms < 0 ? Color.red.opacity(0.15) : (ms < 800 ? Color.green.opacity(0.18) : Color.orange.opacity(0.18)))
+                                        )
+                                        .foregroundStyle(
+                                            isSelected ? .white : (ms < 0 ? .red : (ms < 800 ? .green : .orange))
+                                        )
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            .font(.caption.weight(isSelected ? .bold : .regular))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .clipShape(Capsule())
                         }
                     }
                 }
@@ -403,15 +445,87 @@ struct VideoDetailView: View {
     }
 
     private func ensureFullDetailLoaded() async {
-        guard currentVideo.playGroups.isEmpty else { return }
-        guard let source = SourceManager.shared.sources.first(where: { $0.id == currentVideo.sourceID }) else {
+        await loadDetailIfNeeded(for: currentVideo)
+
+        let sourceExists = sourceManager.sources.contains(where: { $0.id == currentVideo.sourceID })
+        let needsFallback = currentVideo.playGroups.isEmpty || !sourceExists
+
+        if needsFallback || allVariants.count <= 1 {
+            await discoverAlternativeSources(force: needsFallback)
+        }
+        await pingVariantSources(force: false)
+    }
+
+    private func loadDetailIfNeeded(for target: VideoItem) async {
+        guard target.playGroups.isEmpty else { return }
+        guard let source = sourceManager.sources.first(where: { $0.id == target.sourceID }) else {
             return
         }
         isRefreshingDetail = true
-        if let full = try? await AppleCMSClient.shared.fetchDetail(source: source, vodID: currentVideo.vodID) {
-            currentVideo = full
+        if let full = try? await AppleCMSClient.shared.fetchDetail(source: source, vodID: target.vodID),
+           !full.playGroups.isEmpty {
+            if currentVideo.id == target.id {
+                currentVideo = full
+            }
+            if let idx = allVariants.firstIndex(where: { $0.id == target.id }) {
+                allVariants[idx] = full
+            }
         }
         isRefreshingDetail = false
+    }
+
+    private func discoverAlternativeSources(force: Bool) async {
+        guard !isSearchingAlternatives else { return }
+        isSearchingAlternatives = true
+        let found = await AppleCMSClient.shared.findAlternativeSources(
+            for: currentVideo.title,
+            sources: sourceManager.activeSources,
+            excludingSourceID: nil
+        )
+        var existingSourceIDs = Set(allVariants.map { $0.sourceID })
+        for item in found {
+            if existingSourceIDs.insert(item.sourceID).inserted {
+                allVariants.append(item)
+            } else if let idx = allVariants.firstIndex(where: { $0.sourceID == item.sourceID }),
+                      allVariants[idx].playGroups.isEmpty, !item.playGroups.isEmpty {
+                allVariants[idx] = item
+            }
+        }
+
+        // Auto-switch if current video has no playable episodes or its source was deleted
+        let currentSourceExists = sourceManager.sources.contains(where: { $0.id == currentVideo.sourceID })
+        if (currentVideo.playGroups.isEmpty || !currentSourceExists),
+           let best = allVariants.first(where: { !$0.playGroups.isEmpty }) {
+            currentVideo = best
+            selectedGroupIndex = 0
+            showToast("原片源已失效，已自動切換至「\(best.sourceName)」")
+        } else if force && found.isEmpty {
+            showToast("目前沒有找到其他可用片源")
+        }
+        isSearchingAlternatives = false
+        await pingVariantSources(force: false)
+    }
+
+    private func pingVariantSources(force: Bool) async {
+        guard !isPingingSources else { return }
+        let variantSourceIDs = Set(allVariants.map { $0.sourceID })
+        let targets = sourceManager.sources.filter { src in
+            variantSourceIDs.contains(src.id) && (force || sourceManager.latencyMap[src.id] == nil)
+        }
+        guard !targets.isEmpty else { return }
+        isPingingSources = true
+        await withTaskGroup(of: (String, Int).self) { group in
+            for src in targets {
+                group.addTask {
+                    let ms = await AppleCMSClient.shared.ping(source: src)
+                    return (src.id, ms ?? -1)
+                }
+            }
+            for await (id, ms) in group {
+                sourceManager.latencyMap[id] = ms
+            }
+        }
+        isPingingSources = false
     }
 
     private func showToast(_ text: String) {

@@ -201,7 +201,7 @@ struct SearchView: View {
                 completedSourceCount += 1
                 if !batch.isEmpty {
                     rawResults.append(contentsOf: batch)
-                    results = AppleCMSClient.aggregate(rawResults)
+                    results = AppleCMSClient.aggregateSearchResults(rawResults, query: trimmed)
                 }
             }
             if !Task.isCancelled {
