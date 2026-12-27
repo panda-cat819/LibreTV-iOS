@@ -29,6 +29,10 @@ enum ExploreCategory: String, CaseIterable, Identifiable {
     case drama = "電視劇"
     case variety = "綜藝"
     case anime = "動漫"
+    case netflix = "Netflix"
+    case disney = "Disney"
+    case hbo = "HBO"
+    case hongguo = "紅果"
 
     var id: String { rawValue }
 
@@ -39,6 +43,17 @@ enum ExploreCategory: String, CaseIterable, Identifiable {
         case .drama: return "tv"
         case .variety: return "music.mic"
         case .anime: return "wand.and.stars"
+        case .netflix: return "play.rectangle.fill"
+        case .disney: return "star.circle.fill"
+        case .hbo: return "crown.fill"
+        case .hongguo: return "flame.circle.fill"
+        }
+    }
+
+    var isPlatformCategory: Bool {
+        switch self {
+        case .netflix, .disney, .hbo, .hongguo: return true
+        default: return false
         }
     }
 }
@@ -340,12 +355,83 @@ final class AppleCMSClient {
             }
         }
 
+        // 2.5 Platform-specific curated keyword search (Netflix / Disney / HBO / 紅果)
+        if category.isPlatformCategory {
+            let keywords = platformSearchKeywords(for: category, page: page)
+            if !keywords.isEmpty {
+                let searched: [VideoItem] = await withTaskGroup(of: [VideoItem].self) { group in
+                    for kw in keywords {
+                        group.addTask {
+                            (try? await self.search(source: source, query: kw, page: 1)) ?? []
+                        }
+                    }
+                    var seen = Set<String>()
+                    var merged: [VideoItem] = []
+                    for await batch in group {
+                        for item in batch {
+                            let norm = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            if seen.insert(norm).inserted {
+                                merged.append(item)
+                            }
+                        }
+                    }
+                    return merged
+                }
+                if !searched.isEmpty {
+                    return searched
+                }
+            }
+
+            // Page 3+ or zero keyword hits -> fallback to related CMS category (e.g. 歐美劇 / 歐美動漫 / 短劇)
+            let relatedCat: ExploreCategory = (category == .disney) ? .anime : .drama
+            let relatedMatches = matchCategories(allCategories, for: relatedCat)
+            let preferredSub = relatedMatches.first(where: {
+                $0.name.contains("欧美") || $0.name.contains("歐美") || $0.name.contains("美剧") || $0.name.contains("短剧")
+            }) ?? relatedMatches.first
+            if let cat = preferredSub,
+               let videos = try? await fetchLatest(source: source, page: page, typeID: cat.id, sort: sort),
+               !videos.isEmpty {
+                return videos
+            }
+        }
+
         // 3. Final fallback: filter latest feed by category name
         let fallback = try await fetchLatest(source: source, page: page, sort: sort)
         let filtered = fallback.filter { item in
             matchesKeyword(item.category ?? "", for: category)
         }
         return filtered.isEmpty ? fallback : filtered
+    }
+
+    private func platformSearchKeywords(for category: ExploreCategory, page: Int) -> [String] {
+        switch category {
+        case .netflix:
+            switch page {
+            case 1: return ["Netflix", "奈飞", "鱿鱼游戏", "怪奇物语", "黑镜", "猎魔人"]
+            case 2: return ["星期三", "纸钞屋", "王冠", "三体", "黑暗荣耀", "海贼王"]
+            default: return []
+            }
+        case .disney:
+            switch page {
+            case 1: return ["迪士尼", "Disney", "漫威", "皮克斯", "复仇者", "疯狂动物城"]
+            case 2: return ["冰雪奇缘", "星球大战", "玩具总动员", "加勒比海盗", "阿凡达", "头脑特工队"]
+            default: return []
+            }
+        case .hbo:
+            switch page {
+            case 1: return ["HBO", "权力的游戏", "龙之家族", "最后生还者", "白莲花", "真探"]
+            case 2: return ["西部世界", "继承之战", "亢奋", "企鹅人", "黑道家族", "切尔诺贝利"]
+            default: return []
+            }
+        case .hongguo:
+            switch page {
+            case 1: return ["红果", "短剧", "霸总", "闪婚", "重生", "战神"]
+            case 2: return ["甜宠", "逆袭", "穿越", "古装", "豪门", "神医"]
+            default: return []
+            }
+        default:
+            return []
+        }
     }
 
     private func matchCategories(_ categories: [CMSCategory], for category: ExploreCategory) -> [CMSCategory] {
@@ -357,6 +443,7 @@ final class AppleCMSClient {
     private func matchesKeyword(_ name: String, for category: ExploreCategory) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
 
         switch category {
         case .latest:
@@ -375,6 +462,18 @@ final class AppleCMSClient {
             return keys.contains { trimmed.contains($0) }
         case .anime:
             let keys = ["动漫", "動漫", "动画", "動畫", "番剧", "番劇", "国漫", "國漫", "日漫", "欧美动漫", "日本动漫", "国产动漫", "港台动漫", "海外动漫", "里番", "新番"]
+            return keys.contains { trimmed.contains($0) }
+        case .netflix:
+            let keys = ["netflix", "奈飞", "奈飛", "网飞", "網飛"]
+            return keys.contains { lower.contains($0) }
+        case .disney:
+            let keys = ["disney", "迪士尼", "迪斯尼", "皮克斯", "漫威"]
+            return keys.contains { lower.contains($0) }
+        case .hbo:
+            let keys = ["hbo", "hbomax"]
+            return keys.contains { lower.contains($0) }
+        case .hongguo:
+            let keys = ["红果", "紅果", "短剧", "短劇", "爽文短剧", "爽文短劇", "微短剧", "微短劇", "反转爽剧", "女频恋爱", "脑洞悬疑", "现代都市", "古装仙侠", "重生民国"]
             return keys.contains { trimmed.contains($0) }
         }
     }
