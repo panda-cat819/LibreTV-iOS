@@ -23,6 +23,7 @@ final class SkipManager: ObservableObject {
     @Published var globalAutoSkipEnabled: Bool = true {
         didSet {
             UserDefaults.standard.set(globalAutoSkipEnabled, forKey: Keys.globalEnabled)
+            CloudSyncManager.shared.scheduleSkipRulesPush()
         }
     }
     @Published var rules: [String: SkipRule] = [:]
@@ -61,6 +62,12 @@ final class SkipManager: ObservableObject {
         save()
     }
 
+    func applyCloudMerge(globalEnabled: Bool, rules newRules: [String: SkipRule]) {
+        globalAutoSkipEnabled = globalEnabled
+        rules = newRules
+        persistOnly()
+    }
+
     private func normalizedKey(_ title: String) -> String {
         title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -74,6 +81,11 @@ final class SkipManager: ObservableObject {
     }
 
     private func save() {
+        persistOnly()
+        CloudSyncManager.shared.scheduleSkipRulesPush()
+    }
+
+    private func persistOnly() {
         if let data = try? JSONEncoder().encode(rules) {
             UserDefaults.standard.set(data, forKey: Keys.rules)
         }

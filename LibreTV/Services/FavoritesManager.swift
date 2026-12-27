@@ -69,7 +69,18 @@ final class FavoritesManager: ObservableObject {
         }
     }
 
+    func applyCloudMerge(videos: [VideoItem], channels: [LiveChannel]) {
+        favoriteVideos = videos
+        favoriteChannels = channels
+        persistOnly()
+    }
+
     private func save() {
+        persistOnly()
+        CloudSyncManager.shared.scheduleFavoritesPush()
+    }
+
+    private func persistOnly() {
         if let data = try? JSONEncoder().encode(favoriteVideos) {
             UserDefaults.standard.set(data, forKey: Keys.videos)
         }

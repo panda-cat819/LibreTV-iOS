@@ -10,6 +10,11 @@ struct LibreTVApp: App {
     var body: some Scene {
         WindowGroup {
             MainTabView()
+                .task {
+                    if CloudSyncManager.shared.isSignedIn {
+                        await CloudSyncManager.shared.syncAll(isInitialMerge: true)
+                    }
+                }
         }
     }
 

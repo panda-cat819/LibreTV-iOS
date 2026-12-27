@@ -172,6 +172,16 @@ final class HistoryManager: ObservableObject {
         save()
     }
 
+    func applyCloudMerge(items newItems: [WatchHistoryItem]?, showRecords newRecords: [String: ShowPlaybackRecord]?) {
+        if let newItems {
+            items = newItems
+        }
+        if let newRecords {
+            showRecords = newRecords
+        }
+        persistOnly()
+    }
+
     private func load() {
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode([WatchHistoryItem].self, from: data) {
@@ -184,6 +194,11 @@ final class HistoryManager: ObservableObject {
     }
 
     private func save() {
+        persistOnly()
+        CloudSyncManager.shared.scheduleHistoryPush()
+    }
+
+    private func persistOnly() {
         if let data = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }
