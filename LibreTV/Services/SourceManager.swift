@@ -379,8 +379,7 @@ final class SourceManager: ObservableObject {
         }
 
         guard let data = fetchedData,
-              let text = String(data: data, encoding: .utf8),
-              let parsed = try? SourceJSONParser.parse(text: text, subscriptionID: Self.dailyPresetSubscriptionID) else {
+              let parsed = try? SourceListParser.parse(data: data, subscriptionID: Self.dailyPresetSubscriptionID) else {
             return nil
         }
 
@@ -397,10 +396,18 @@ final class SourceManager: ObservableObject {
         }
 
         var seenLive = Set<String>()
-        let cleanLive: [LiveSource] = parsed.liveSources.compactMap { live in
-            let key = Self.canonicalURLKey(live.url)
-            guard seenLive.insert(key).inserted else { return nil }
-            return live
+        var cleanLive: [LiveSource] = []
+        if let rootObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let rawLives = rootObj["liveSources"] as? [[String: Any]] {
+            for item in rawLives {
+                guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let url = (item["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty, !url.isEmpty else { continue }
+                let key = Self.canonicalURLKey(url)
+                if seenLive.insert(key).inserted {
+                    cleanLive.append(LiveSource(name: name, url: url))
+                }
+            }
         }
 
         guard !cleanVod.isEmpty else { return nil }
