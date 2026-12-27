@@ -11,6 +11,7 @@ struct LibreTVApp: App {
         WindowGroup {
             MainTabView()
                 .task {
+                    await SourceManager.shared.syncDailyPresetSources(force: false)
                     if CloudSyncManager.shared.isSignedIn {
                         await CloudSyncManager.shared.syncAll(isInitialMerge: true)
                     }

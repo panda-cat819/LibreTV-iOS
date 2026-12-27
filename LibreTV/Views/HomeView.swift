@@ -9,7 +9,6 @@ struct HomeView: View {
     @ObservedObject private var favoritesManager = FavoritesManager.shared
 
     @State private var selectedSourceID: String? = nil // nil = 全部資源（預設）
-    @State private var selectedPlatform: ExplorePlatform = .all
     @State private var selectedCategory: ExploreCategory = .latest
     @State private var selectedSort: ExploreSortOrder = .latest
     @State private var videos: [AggregatedVideo] = []
@@ -36,7 +35,7 @@ struct HomeView: View {
     }
 
     private var loadTaskKey: String {
-        "\(selectedSource?.id ?? "ALL")_\(selectedPlatform.rawValue)_\(selectedCategory.rawValue)_\(selectedSort.rawValue)_\(sourceManager.activeSources.count)"
+        "\(selectedSource?.id ?? "ALL")_\(selectedCategory.rawValue)_\(selectedSort.rawValue)_\(sourceManager.activeSources.count)"
     }
 
     var body: some View {
@@ -368,18 +367,18 @@ struct HomeView: View {
 
     private var exploreFeedSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Row 1: 主類 (全部 / Netflix / Disney / HBO / 紅果)
+            // Category pills: 最新上架 / 動漫 / 電影 / 電視劇 / 綜藝
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(ExplorePlatform.allCases) { platform in
-                        let isSelected = selectedPlatform == platform
+                    ForEach(ExploreCategory.allCases) { category in
+                        let isSelected = selectedCategory == category
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedPlatform = platform
+                                selectedCategory = category
                             }
                         } label: {
-                            Label(platform.rawValue, systemImage: platform.systemImage)
-                                .font(.subheadline.weight(isSelected ? .bold : .medium))
+                            Label(category.rawValue, systemImage: category.systemImage)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
                                 .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
@@ -392,35 +391,7 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
             }
 
-            // Row 2: 子類 (最新上架 / 動漫 / 電影 / 電視劇 / 綜藝)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(ExploreCategory.allCases) { category in
-                        let isSelected = selectedCategory == category
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                selectedCategory = category
-                            }
-                        } label: {
-                            Label(category.rawValue, systemImage: category.systemImage)
-                                .font(.caption.weight(isSelected ? .bold : .medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(isSelected ? Color.accentColor.opacity(0.2) : Color(.secondarySystemBackground))
-                                .foregroundStyle(isSelected ? Color.accentColor : .primary)
-                                .overlay(
-                                    Capsule()
-                                        .stroke(isSelected ? Color.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
-                                )
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-
-            // Row 3: Sort bar (最近更新 / 最熱門) + Source scope hint
+            // Sort bar (最近更新 / 最熱門) + Source scope hint
             HStack(spacing: 8) {
                 ForEach(ExploreSortOrder.allCases) { order in
                     let isSelected = selectedSort == order
@@ -452,7 +423,7 @@ struct HomeView: View {
             .padding(.horizontal, 16)
 
             if isLoading && videos.isEmpty {
-                ProgressView("載入「\(selectedPlatform.rawValue) · \(selectedCategory.rawValue)」中…")
+                ProgressView("載入「\(selectedCategory.rawValue) · \(selectedSort.rawValue)」中…")
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else if let error = errorMessage, videos.isEmpty {
                 VStack(spacing: 10) {
@@ -524,7 +495,6 @@ struct HomeView: View {
         do {
             let fetched = try await AppleCMSClient.shared.fetchExplore(
                 sources: srcs,
-                platform: selectedPlatform,
                 category: selectedCategory,
                 sort: selectedSort,
                 page: 1
@@ -535,7 +505,7 @@ struct HomeView: View {
             bannerIndex = 0
         } catch {
             let srcLabel = selectedSource?.name ?? "全部資源"
-            errorMessage = "無法從 \(srcLabel) 取得「\(selectedPlatform.rawValue) · \(selectedCategory.rawValue)」：\(error.localizedDescription)"
+            errorMessage = "無法從 \(srcLabel) 取得「\(selectedCategory.rawValue)」：\(error.localizedDescription)"
         }
         isLoading = false
     }
@@ -547,7 +517,6 @@ struct HomeView: View {
         let nextPage = currentPage + 1
         if let batch = try? await AppleCMSClient.shared.fetchExplore(
             sources: srcs,
-            platform: selectedPlatform,
             category: selectedCategory,
             sort: selectedSort,
             page: nextPage

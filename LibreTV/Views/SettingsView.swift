@@ -95,6 +95,30 @@ struct SettingsView: View {
 
                 Section("新增與匯入片源") {
                     Button {
+                        Task {
+                            if let res = await sourceManager.syncDailyPresetSources(force: true) {
+                                showBanner("已更新每日預設片源：\(res.vodCount) 點播源、\(res.liveCount) 直播源")
+                            } else {
+                                showBanner("每日片源更新失敗，請檢查網路或反代設定")
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label(
+                                sourceManager.isSyncingDailyPreset ? "正在更新每日片源…" : "立即更新每日預設片源",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
+                            Spacer()
+                            if let dt = sourceManager.lastDailyPresetSyncDate {
+                                Text(dt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(sourceManager.isSyncingDailyPreset)
+
+                    Button {
                         activeSheet = .importSubscription
                     } label: {
                         Label("訂閱遠端清單（LibreTV / TVBox）", systemImage: "link.badge.plus")
@@ -279,7 +303,7 @@ struct SettingsView: View {
                 }
 
                 Section("關於 PandaTV") {
-                    LabeledContent("版本", value: "1.7.0")
+                    LabeledContent("版本", value: "1.7.1")
                     LabeledContent("離線影片佔用", value: downloadManager.formattedTotalStorage)
                     Text("PandaTV 為開源獨立客戶端（基於 LibreTV 生態），不儲存亦不提供任何影視資源，所有內容皆來自使用者自行設定之第三方公開接口。")
                         .font(.caption2)

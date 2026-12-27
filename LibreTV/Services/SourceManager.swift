@@ -20,6 +20,14 @@ final class SourceManager: ObservableObject {
             UserDefaults.standard.set(proxyPrefixURL, forKey: Keys.proxyPrefix)
         }
     }
+    @Published var isSyncingDailyPreset: Bool = false
+    @Published var lastDailyPresetSyncDate: Date?
+
+    static let dailyPresetSubscriptionID = "pandatv_daily_preset_erxuw196"
+    static let dailyPresetFeedURLs: [String] = [
+        "https://raw.githubusercontent.com/erxuw196/libretv-sources/main/libretv-sources.json",
+        "https://cdn.jsdelivr.net/gh/erxuw196/libretv-sources@main/libretv-sources.json"
+    ]
 
     private enum Keys {
         static let sources = "libretv_sources_v1"
@@ -28,6 +36,7 @@ final class SourceManager: ObservableObject {
         static let filterAdult = "libretv_filter_adult_v1"
         static let seededDefaultsV13 = "pandatv_seeded_defaults_v1_3"
         static let proxyPrefix = "pandatv_proxy_prefix_url_v1"
+        static let lastDailyPresetSync = "pandatv_last_daily_preset_sync_v1"
     }
 
     /// Pinned Top 4 first (牛牛资源, 无尽资源, 爱奇艺资源, 魔都动漫), followed by deduplicated & consolidated sources.
@@ -327,9 +336,98 @@ final class SourceManager: ObservableObject {
     }
 
     func seedDefaultsIfNeeded() {
+        let lastSyncTs = UserDefaults.standard.double(forKey: Keys.lastDailyPresetSync)
+        if lastSyncTs > 0 {
+            lastDailyPresetSyncDate = Date(timeIntervalSince1970: lastSyncTs)
+        }
         guard !UserDefaults.standard.bool(forKey: Keys.seededDefaultsV13) else { return }
         restoreDefaultSources()
         UserDefaults.standard.set(true, forKey: Keys.seededDefaultsV13)
+    }
+
+    /// Automatically fetches daily updated preset sources from erxuw196/libretv-sources (every 24h, or immediately when force == true).
+    @discardableResult
+    func syncDailyPresetSources(force: Bool = false) async -> (vodCount: Int, liveCount: Int)? {
+        guard !isSyncingDailyPreset else { return nil }
+        if !force, let last = lastDailyPresetSyncDate,
+           Date().timeIntervalSince(last) < 86_400,
+           !sources.isEmpty {
+            return nil
+        }
+
+        isSyncingDailyPreset = true
+        defer { isSyncingDailyPreset = false }
+
+        var fetchedData: Data?
+        for rawURLString in Self.dailyPresetFeedURLs {
+            guard let baseURL = URL(string: rawURLString) else { continue }
+            var reqURL = baseURL
+            let prefix = proxyPrefixURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty,
+               let encoded = rawURLString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+               let proxied = URL(string: prefix + encoded) {
+                reqURL = proxied
+            }
+            var req = URLRequest(url: reqURL)
+            req.timeoutInterval = 12
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               !data.isEmpty {
+                fetchedData = data
+                break
+            }
+        }
+
+        guard let data = fetchedData,
+              let text = String(data: data, encoding: .utf8),
+              let parsed = try? SourceJSONParser.parse(text: text, subscriptionID: Self.dailyPresetSubscriptionID) else {
+            return nil
+        }
+
+        // Filter out adult 18+ sources and deduplicate by canonical URL
+        var seenVod = Set<String>()
+        let cleanVod: [VideoSource] = parsed.sources.compactMap { src in
+            let key = Self.canonicalURLKey(src.apiURL)
+            if src.isAdult || Self.removedAdultURLKeys.contains(key) { return nil }
+            guard seenVod.insert(key).inserted else { return nil }
+            var tagged = src
+            tagged.subscriptionID = Self.dailyPresetSubscriptionID
+            tagged.isEnabled = true
+            return tagged
+        }
+
+        var seenLive = Set<String>()
+        let cleanLive: [LiveSource] = parsed.liveSources.compactMap { live in
+            let key = Self.canonicalURLKey(live.url)
+            guard seenLive.insert(key).inserted else { return nil }
+            return live
+        }
+
+        guard !cleanVod.isEmpty else { return nil }
+
+        // Preserve any custom user-added sources while replacing legacy & previous daily presets
+        let legacyPresetURLs = Set(Self.defaultVODSources.flatMap { $0.allCandidateURLs.map(Self.canonicalURLKey) })
+        let customVOD = sources.filter { src in
+            src.subscriptionID != Self.dailyPresetSubscriptionID
+                && !legacyPresetURLs.contains(Self.canonicalURLKey(src.apiURL))
+                && !seenVod.contains(Self.canonicalURLKey(src.apiURL))
+        }
+        sources = cleanVod + customVOD
+
+        if !cleanLive.isEmpty {
+            let legacyLiveURLs = Set(Self.defaultLiveSources.map { Self.canonicalURLKey($0.url) })
+            let customLive = liveSources.filter { live in
+                let key = Self.canonicalURLKey(live.url)
+                return !legacyLiveURLs.contains(key) && !seenLive.contains(key)
+            }
+            liveSources = cleanLive + customLive
+        }
+
+        let now = Date()
+        lastDailyPresetSyncDate = now
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastDailyPresetSync)
+        save()
+        return (cleanVod.count, cleanLive.count)
     }
 
     /// Replaces preset entries with the clean consolidated & pinned v1.3 list while preserving custom user sources.
