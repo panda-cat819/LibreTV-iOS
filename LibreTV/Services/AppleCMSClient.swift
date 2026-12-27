@@ -23,12 +23,8 @@ struct FlexibleString: Codable {
     }
 }
 
-enum ExploreCategory: String, CaseIterable, Identifiable {
-    case latest = "最新上架"
-    case movie = "電影"
-    case drama = "電視劇"
-    case variety = "綜藝"
-    case anime = "動漫"
+enum ExplorePlatform: String, CaseIterable, Identifiable {
+    case all = "全部"
     case netflix = "Netflix"
     case disney = "Disney"
     case hbo = "HBO"
@@ -38,22 +34,31 @@ enum ExploreCategory: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
-        case .latest: return "sparkles"
-        case .movie: return "film"
-        case .drama: return "tv"
-        case .variety: return "music.mic"
-        case .anime: return "wand.and.stars"
+        case .all: return "square.grid.2x2.fill"
         case .netflix: return "play.rectangle.fill"
         case .disney: return "star.circle.fill"
         case .hbo: return "crown.fill"
         case .hongguo: return "flame.circle.fill"
         }
     }
+}
 
-    var isPlatformCategory: Bool {
+enum ExploreCategory: String, CaseIterable, Identifiable {
+    case latest = "最新上架"
+    case anime = "動漫"
+    case movie = "電影"
+    case drama = "電視劇"
+    case variety = "綜藝"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
         switch self {
-        case .netflix, .disney, .hbo, .hongguo: return true
-        default: return false
+        case .latest: return "sparkles"
+        case .anime: return "wand.and.stars"
+        case .movie: return "film"
+        case .drama: return "tv"
+        case .variety: return "music.mic"
         }
     }
 }
@@ -113,6 +118,8 @@ private struct CMSVodItem: Decodable {
     let vod_hits_month: FlexibleString?
     let vod_score: FlexibleString?
     let vod_douban_score: FlexibleString?
+    let vod_time: String?
+    let vod_pubdate: String?
 }
 
 enum AppleCMSError: LocalizedError {
@@ -285,42 +292,173 @@ final class AppleCMSClient {
         throw lastError
     }
 
-    /// Fetches videos for ExploreCategory + ExploreSortOrder (最近更新 / 最熱門).
-    func fetchByCategory(
+    /// Unified Explore query supporting both "全部資源" (multi-source aggregated) and single source,
+    /// with 2-level hierarchy: ExplorePlatform (全部/Netflix/Disney/HBO/紅果) × ExploreCategory (最新上架/動漫/電影/電視劇/綜藝).
+    /// Prioritizes newer release year (e.g. 2026 before 2025) and latest update date.
+    func fetchExplore(
+        sources: [VideoSource],
+        platform: ExplorePlatform,
+        category: ExploreCategory,
+        sort: ExploreSortOrder = .latest,
+        page: Int = 1
+    ) async throws -> [AggregatedVideo] {
+        guard !sources.isEmpty else { return [] }
+        let targetSources = Array(sources.prefix(6))
+
+        let rawVideos: [VideoItem]
+        if targetSources.count == 1, let single = targetSources.first {
+            rawVideos = try await fetchByPlatformAndCategory(
+                source: single,
+                platform: platform,
+                category: category,
+                sort: sort,
+                page: page
+            )
+        } else {
+            rawVideos = await withTaskGroup(of: [VideoItem].self) { group in
+                for src in targetSources {
+                    group.addTask {
+                        (try? await self.fetchByPlatformAndCategory(
+                            source: src,
+                            platform: platform,
+                            category: category,
+                            sort: sort,
+                            page: page
+                        )) ?? []
+                    }
+                }
+                var combined: [VideoItem] = []
+                for await batch in group {
+                    combined.append(contentsOf: batch)
+                }
+                return combined
+            }
+        }
+
+        let aggregated = Self.aggregate(rawVideos)
+        return Self.sortAggregated(aggregated, by: sort)
+    }
+
+    /// Fetches videos for ExplorePlatform × ExploreCategory + ExploreSortOrder on a single source.
+    func fetchByPlatformAndCategory(
         source: VideoSource,
+        platform: ExplorePlatform,
         category: ExploreCategory,
         sort: ExploreSortOrder = .latest,
         page: Int = 1
     ) async throws -> [VideoItem] {
         let fetched: [VideoItem]
-        if category == .latest {
-            let raw = try await fetchLatest(source: source, page: page, sort: sort)
-            var filtered = raw.filter { isAllowedInLatest($0) }
-            if filtered.count < 8,
-               let nextRaw = try? await fetchLatest(source: source, page: page + 1, sort: sort) {
-                var seen = Set(filtered.map { $0.id })
-                for item in nextRaw where isAllowedInLatest(item) && seen.insert(item.id).inserted {
-                    filtered.append(item)
+        if platform == .all {
+            if category == .latest {
+                let raw = try await fetchLatest(source: source, page: page, sort: sort)
+                var filtered = raw.filter { isAllowedInLatest($0) }
+                if filtered.count < 8,
+                   let nextRaw = try? await fetchLatest(source: source, page: page + 1, sort: sort) {
+                    var seen = Set(filtered.map { $0.id })
+                    for item in nextRaw where isAllowedInLatest(item) && seen.insert(item.id).inserted {
+                        filtered.append(item)
+                    }
                 }
+                fetched = filtered
+            } else {
+                fetched = try await fetchFilteredCategory(source: source, category: category, sort: sort, page: page)
             }
-            fetched = filtered
         } else {
-            fetched = try await fetchFilteredCategory(source: source, category: category, sort: sort, page: page)
+            fetched = try await fetchPlatformVideos(
+                source: source,
+                platform: platform,
+                subCategory: category,
+                sort: sort,
+                page: page
+            )
+        }
+        return Self.sortVideos(fetched, by: sort)
+    }
+
+    private func fetchPlatformVideos(
+        source: VideoSource,
+        platform: ExplorePlatform,
+        subCategory: ExploreCategory,
+        sort: ExploreSortOrder,
+        page: Int
+    ) async throws -> [VideoItem] {
+        let allCategories = (try? await fetchCategories(source: source)) ?? []
+        let platformMatched = allCategories.filter { matchesPlatformKeyword($0.name, for: platform) }
+
+        // 1. Native CMS platform category (e.g. 短剧/红果 for 紅果, or Netflix/迪士尼/HBO if the CMS provides one)
+        if !platformMatched.isEmpty {
+            let targetIDs = Array(platformMatched.prefix(3)).map { $0.id }
+            let combined: [VideoItem] = await withTaskGroup(of: [VideoItem].self) { group in
+                for tid in targetIDs {
+                    group.addTask {
+                        (try? await self.fetchLatest(source: source, page: page, typeID: tid, sort: sort)) ?? []
+                    }
+                }
+                var seen = Set<String>()
+                var merged: [VideoItem] = []
+                for await batch in group {
+                    for item in batch where seen.insert(item.id).inserted {
+                        merged.append(item)
+                    }
+                }
+                return merged
+            }
+            if !combined.isEmpty {
+                return applySubCategoryFilter(combined, subCategory: subCategory)
+            }
         }
 
-        if sort == .popular {
-            // Sort by hits & score descending so Popular always works even if a CMS ignores `by=hits`
-            return fetched.sorted { lhs, rhs in
-                if lhs.hits != rhs.hits {
-                    return lhs.hits > rhs.hits
+        // 2. Curated platform × subCategory keyword search
+        let keywords = platformSearchKeywords(for: platform, subCategory: subCategory, page: page)
+        if !keywords.isEmpty {
+            let searched: [VideoItem] = await withTaskGroup(of: [VideoItem].self) { group in
+                for kw in keywords {
+                    group.addTask {
+                        (try? await self.search(source: source, query: kw, page: 1)) ?? []
+                    }
                 }
-                if lhs.score != rhs.score {
-                    return lhs.score > rhs.score
+                var seen = Set<String>()
+                var merged: [VideoItem] = []
+                for await batch in group {
+                    for item in batch {
+                        let norm = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if seen.insert(norm).inserted {
+                            merged.append(item)
+                        }
+                    }
                 }
-                return (lhs.year ?? "") > (rhs.year ?? "")
+                return merged
+            }
+            if !searched.isEmpty {
+                return applySubCategoryFilter(searched, subCategory: subCategory)
             }
         }
-        return fetched
+
+        // 3. Fallback for page 3+ or sources without hits -> related CMS category
+        let fallbackCat: ExploreCategory = subCategory == .latest
+            ? (platform == .disney ? .anime : .drama)
+            : subCategory
+        let relatedMatches = matchCategories(allCategories, for: fallbackCat)
+        let preferredSub = relatedMatches.first(where: {
+            $0.name.contains("欧美") || $0.name.contains("歐美") || $0.name.contains("美剧") || $0.name.contains("短剧")
+        }) ?? relatedMatches.first
+        if let cat = preferredSub,
+           let videos = try? await fetchLatest(source: source, page: page, typeID: cat.id, sort: sort),
+           !videos.isEmpty {
+            return videos
+        }
+        return []
+    }
+
+    private func applySubCategoryFilter(_ items: [VideoItem], subCategory: ExploreCategory) -> [VideoItem] {
+        switch subCategory {
+        case .latest:
+            let filtered = items.filter { isAllowedInLatest($0) }
+            return filtered.isEmpty ? items : filtered
+        default:
+            let filtered = items.filter { matchesKeyword($0.category ?? "", for: subCategory) }
+            return filtered.isEmpty ? items : filtered
+        }
     }
 
     private func fetchFilteredCategory(
@@ -364,46 +502,6 @@ final class AppleCMSClient {
             }
         }
 
-        // 2.5 Platform-specific curated keyword search (Netflix / Disney / HBO / 紅果)
-        if category.isPlatformCategory {
-            let keywords = platformSearchKeywords(for: category, page: page)
-            if !keywords.isEmpty {
-                let searched: [VideoItem] = await withTaskGroup(of: [VideoItem].self) { group in
-                    for kw in keywords {
-                        group.addTask {
-                            (try? await self.search(source: source, query: kw, page: 1)) ?? []
-                        }
-                    }
-                    var seen = Set<String>()
-                    var merged: [VideoItem] = []
-                    for await batch in group {
-                        for item in batch {
-                            let norm = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                            if seen.insert(norm).inserted {
-                                merged.append(item)
-                            }
-                        }
-                    }
-                    return merged
-                }
-                if !searched.isEmpty {
-                    return searched
-                }
-            }
-
-            // Page 3+ or zero keyword hits -> fallback to related CMS category (e.g. 歐美劇 / 歐美動漫 / 短劇)
-            let relatedCat: ExploreCategory = (category == .disney) ? .anime : .drama
-            let relatedMatches = matchCategories(allCategories, for: relatedCat)
-            let preferredSub = relatedMatches.first(where: {
-                $0.name.contains("欧美") || $0.name.contains("歐美") || $0.name.contains("美剧") || $0.name.contains("短剧")
-            }) ?? relatedMatches.first
-            if let cat = preferredSub,
-               let videos = try? await fetchLatest(source: source, page: page, typeID: cat.id, sort: sort),
-               !videos.isEmpty {
-                return videos
-            }
-        }
-
         // 3. Final fallback: filter latest feed by category name
         let fallback = try await fetchLatest(source: source, page: page, sort: sort)
         let filtered = fallback.filter { item in
@@ -412,24 +510,34 @@ final class AppleCMSClient {
         return filtered.isEmpty ? fallback : filtered
     }
 
-    private func platformSearchKeywords(for category: ExploreCategory, page: Int) -> [String] {
-        switch category {
+    private func platformSearchKeywords(for platform: ExplorePlatform, subCategory: ExploreCategory, page: Int) -> [String] {
+        switch platform {
         case .netflix:
-            switch page {
-            case 1: return ["Netflix", "奈飞", "鱿鱼游戏", "怪奇物语", "黑镜", "猎魔人"]
-            case 2: return ["星期三", "纸钞屋", "王冠", "三体", "黑暗荣耀", "海贼王"]
+            switch (subCategory, page) {
+            case (.anime, 1): return ["赛博朋克", "恶魔城", "刃牙", "终末的女武神", "鬼武者", "冥王"]
+            case (.movie, 1): return ["红色通缉令", "惊天营救", "灰影人", "不要抬头", "利刃出鞘", "爱尔兰人"]
+            case (.variety, 1): return ["体能之巅", "黑白大厨", "单身即地狱", "魔鬼的计谋", "璀璨帝国"]
+            case (_, 1): return ["Netflix", "奈飞", "鱿鱼游戏", "怪奇物语", "黑镜", "猎魔人"]
+            case (_, 2): return ["星期三", "纸钞屋", "王冠", "三体", "黑暗荣耀", "海贼王"]
             default: return []
             }
         case .disney:
-            switch page {
-            case 1: return ["迪士尼", "Disney", "漫威", "皮克斯", "复仇者", "疯狂动物城"]
-            case 2: return ["冰雪奇缘", "星球大战", "玩具总动员", "加勒比海盗", "阿凡达", "头脑特工队"]
+            switch (subCategory, page) {
+            case (.anime, 1): return ["疯狂动物城", "冰雪奇缘", "头脑特工队", "寻梦环游记", "玩具总动员", "超能陆战队"]
+            case (.movie, 1): return ["复仇者联盟", "阿凡达", "加勒比海盗", "银河护卫队", "死侍", "漫威"]
+            case (.drama, 1): return ["曼达洛人", "洛基", "幕府将军", "超异能族", "熊家餐馆", "星球大战"]
+            case (.variety, 1): return ["迪士尼", "国家地理", "米老鼠", "皮克斯"]
+            case (_, 1): return ["迪士尼", "Disney", "漫威", "皮克斯", "复仇者", "疯狂动物城"]
+            case (_, 2): return ["冰雪奇缘", "星球大战", "玩具总动员", "加勒比海盗", "阿凡达", "头脑特工队"]
             default: return []
             }
         case .hbo:
-            switch page {
-            case 1: return ["HBO", "权力的游戏", "龙之家族", "最后生还者", "白莲花", "真探"]
-            case 2: return ["西部世界", "继承之战", "亢奋", "企鹅人", "黑道家族", "切尔诺贝利"]
+            switch (subCategory, page) {
+            case (.movie, 1): return ["沙丘", "蝙蝠侠", "小丑", "黑客帝国", "指环王", "哈利波特"]
+            case (.anime, 1): return ["瑞克和莫蒂", "哈莉奎茵", "蝙蝠侠", "正义联盟", "探险活宝"]
+            case (.variety, 1): return ["上周今夜秀", "HBO", "脱口秀", "纪录片"]
+            case (_, 1): return ["HBO", "权力的游戏", "龙之家族", "最后生还者", "白莲花", "真探"]
+            case (_, 2): return ["西部世界", "继承之战", "亢奋", "企鹅人", "黑道家族", "切尔诺贝利"]
             default: return []
             }
         case .hongguo:
@@ -438,8 +546,26 @@ final class AppleCMSClient {
             case 2: return ["甜宠", "逆袭", "穿越", "古装", "豪门", "神医"]
             default: return []
             }
-        default:
+        case .all:
             return []
+        }
+    }
+
+    private func matchesPlatformKeyword(_ name: String, for platform: ExplorePlatform) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        switch platform {
+        case .all:
+            return true
+        case .netflix:
+            return ["netflix", "奈飞", "奈飛", "网飞", "網飛"].contains { lower.contains($0) }
+        case .disney:
+            return ["disney", "迪士尼", "迪斯尼", "皮克斯", "漫威"].contains { lower.contains($0) }
+        case .hbo:
+            return ["hbo", "hbomax"].contains { lower.contains($0) }
+        case .hongguo:
+            return ["红果", "紅果", "短剧", "短劇", "爽文短剧", "爽文短劇", "微短剧", "微短劇", "反转爽剧", "女频恋爱", "脑洞悬疑", "现代都市", "古装仙侠", "重生民国"].contains { trimmed.contains($0) }
         }
     }
 
@@ -469,7 +595,6 @@ final class AppleCMSClient {
     private func matchesKeyword(_ name: String, for category: ExploreCategory) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let lower = trimmed.lowercased()
 
         switch category {
         case .latest:
@@ -489,18 +614,51 @@ final class AppleCMSClient {
         case .anime:
             let keys = ["动漫", "動漫", "动画", "動畫", "番剧", "番劇", "国漫", "國漫", "日漫", "欧美动漫", "日本动漫", "国产动漫", "港台动漫", "海外动漫", "里番", "新番"]
             return keys.contains { trimmed.contains($0) }
-        case .netflix:
-            let keys = ["netflix", "奈飞", "奈飛", "网飞", "網飛"]
-            return keys.contains { lower.contains($0) }
-        case .disney:
-            let keys = ["disney", "迪士尼", "迪斯尼", "皮克斯", "漫威"]
-            return keys.contains { lower.contains($0) }
-        case .hbo:
-            let keys = ["hbo", "hbomax"]
-            return keys.contains { lower.contains($0) }
-        case .hongguo:
-            let keys = ["红果", "紅果", "短剧", "短劇", "爽文短剧", "爽文短劇", "微短剧", "微短劇", "反转爽剧", "女频恋爱", "脑洞悬疑", "现代都市", "古装仙侠", "重生民国"]
-            return keys.contains { trimmed.contains($0) }
+        }
+    }
+
+    static func sortVideos(_ videos: [VideoItem], by sort: ExploreSortOrder) -> [VideoItem] {
+        switch sort {
+        case .latest:
+            return videos.sorted { lhs, rhs in
+                if lhs.releaseYearInt != rhs.releaseYearInt {
+                    return lhs.releaseYearInt > rhs.releaseYearInt
+                }
+                return (lhs.updatedTime ?? "") > (rhs.updatedTime ?? "")
+            }
+        case .popular:
+            return videos.sorted { lhs, rhs in
+                if lhs.hits != rhs.hits { return lhs.hits > rhs.hits }
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                if lhs.releaseYearInt != rhs.releaseYearInt { return lhs.releaseYearInt > rhs.releaseYearInt }
+                return (lhs.updatedTime ?? "") > (rhs.updatedTime ?? "")
+            }
+        }
+    }
+
+    static func sortAggregated(_ items: [AggregatedVideo], by sort: ExploreSortOrder) -> [AggregatedVideo] {
+        switch sort {
+        case .latest:
+            return items.sorted { lhs, rhs in
+                let ly = lhs.variants.map { $0.releaseYearInt }.max() ?? lhs.primary.releaseYearInt
+                let ry = rhs.variants.map { $0.releaseYearInt }.max() ?? rhs.primary.releaseYearInt
+                if ly != ry { return ly > ry }
+                let lt = lhs.variants.compactMap { $0.updatedTime }.max() ?? ""
+                let rt = rhs.variants.compactMap { $0.updatedTime }.max() ?? ""
+                return lt > rt
+            }
+        case .popular:
+            return items.sorted { lhs, rhs in
+                let lh = lhs.variants.map { $0.hits }.max() ?? 0
+                let rh = rhs.variants.map { $0.hits }.max() ?? 0
+                if lh != rh { return lh > rh }
+                let ls = lhs.variants.map { $0.score }.max() ?? 0
+                let rs = rhs.variants.map { $0.score }.max() ?? 0
+                if ls != rs { return ls > rs }
+                let ly = lhs.variants.map { $0.releaseYearInt }.max() ?? 0
+                let ry = rhs.variants.map { $0.releaseYearInt }.max() ?? 0
+                return ly > ry
+            }
         }
     }
 
@@ -585,6 +743,7 @@ final class AppleCMSClient {
             )
             let hitsVal = Int(item.vod_hits?.value ?? "") ?? Int(item.vod_hits_month?.value ?? "") ?? 0
             let scoreVal = Double(item.vod_douban_score?.value ?? "") ?? Double(item.vod_score?.value ?? "") ?? 0
+            let updatedStr = Self.cleanOptionalString(item.vod_time) ?? Self.cleanOptionalString(item.vod_pubdate)
             return VideoItem(
                 vodID: item.vod_id.value,
                 sourceID: source.id,
@@ -600,6 +759,7 @@ final class AppleCMSClient {
                 synopsis: Self.stripHTML(item.vod_content),
                 hits: hitsVal,
                 score: scoreVal,
+                updatedTime: updatedStr,
                 playGroups: groups
             )
         }
@@ -672,11 +832,14 @@ final class AppleCMSClient {
             }
         }
 
-        return order.compactMap { key in
+        let aggregated: [AggregatedVideo] = order.compactMap { key in
             guard let variants = map[key], let first = variants.first else { return nil }
-            let primary = variants.first(where: { $0.preferredPlayGroup?.isDirectPlayable == true }) ?? first
+            let primary = variants.first(where: { $0.preferredPlayGroup?.isDirectPlayable == true && $0.posterURL != nil })
+                ?? variants.first(where: { $0.preferredPlayGroup?.isDirectPlayable == true })
+                ?? first
             return AggregatedVideo(normalizedTitle: key, primary: primary, variants: variants)
         }
+        return sortAggregated(aggregated, by: .latest)
     }
 
     private static func cleanOptionalString(_ value: String?) -> String? {

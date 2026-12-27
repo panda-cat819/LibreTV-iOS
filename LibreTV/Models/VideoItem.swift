@@ -43,6 +43,7 @@ struct VideoItem: Identifiable, Codable, Hashable {
     let synopsis: String?
     var hits: Int = 0
     var score: Double = 0
+    var updatedTime: String? = nil
     var playGroups: [PlaySourceGroup]
 
     init(
@@ -60,6 +61,7 @@ struct VideoItem: Identifiable, Codable, Hashable {
         synopsis: String?,
         hits: Int = 0,
         score: Double = 0,
+        updatedTime: String? = nil,
         playGroups: [PlaySourceGroup]
     ) {
         self.vodID = vodID
@@ -76,6 +78,7 @@ struct VideoItem: Identifiable, Codable, Hashable {
         self.synopsis = synopsis
         self.hits = hits
         self.score = score
+        self.updatedTime = updatedTime
         self.playGroups = playGroups
     }
 
@@ -95,7 +98,24 @@ struct VideoItem: Identifiable, Codable, Hashable {
         self.synopsis = try c.decodeIfPresent(String.self, forKey: .synopsis)
         self.hits = try c.decodeIfPresent(Int.self, forKey: .hits) ?? 0
         self.score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        self.updatedTime = try c.decodeIfPresent(String.self, forKey: .updatedTime)
         self.playGroups = try c.decodeIfPresent([PlaySourceGroup].self, forKey: .playGroups) ?? []
+    }
+
+    var releaseYearInt: Int {
+        if let y = year {
+            let digits = y.filter { $0.isNumber }
+            if digits.count >= 4, let val = Int(digits.prefix(4)), val >= 1900 && val <= 2100 {
+                return val
+            }
+        }
+        if let t = updatedTime {
+            let digits = t.filter { $0.isNumber }
+            if digits.count >= 4, let val = Int(digits.prefix(4)), val >= 1900 && val <= 2100 {
+                return val
+            }
+        }
+        return 0
     }
 
     var preferredPlayGroup: PlaySourceGroup? {
