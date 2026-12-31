@@ -293,7 +293,7 @@ struct HomeView: View {
                 Text("繼續觀看")
                     .font(.title3.bold())
                 Spacer()
-                Button("清除") {
+                Button("清除全部") {
                     historyManager.clearAll()
                 }
                 .font(.caption)
@@ -303,36 +303,67 @@ struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(historyManager.items.prefix(10)) { item in
+                    ForEach(historyManager.items.prefix(20)) { item in
                         let hasLiveSource = sourceManager.activeSources.contains(where: { $0.id == item.video.sourceID })
-                        NavigationLink {
-                            if hasLiveSource,
-                               let group = item.video.playGroups.first(where: { $0.name == item.groupName }) ?? item.video.preferredPlayGroup {
-                                PlayerScreenView(
-                                    video: item.video,
-                                    group: group,
-                                    episodeIndex: min(item.episodeIndex, max(group.episodes.count - 1, 0))
-                                )
-                            } else {
-                                VideoDetailView(video: item.video, variants: [item.video])
+                        let localOfflineEps = DownloadManager.shared.items
+                            .filter {
+                                $0.state == .completed &&
+                                $0.videoTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                                item.video.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                             }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                VideoCardView(video: item.video)
-                                    .frame(width: 112)
+                            .sorted { $0.episodeIndex < $1.episodeIndex }
 
-                                ProgressView(value: item.progressRatio)
-                                    .tint(.accentColor)
-                                    .frame(width: 112)
+                        ZStack(alignment: .topTrailing) {
+                            NavigationLink {
+                                if item.video.sourceID == "offline", !localOfflineEps.isEmpty {
+                                    let idx = localOfflineEps.firstIndex(where: { $0.episodeIndex == item.episodeIndex }) ?? 0
+                                    PlayerScreenView(offlineEpisodes: localOfflineEps, startIndex: idx)
+                                } else if hasLiveSource,
+                                          let group = item.video.playGroups.first(where: { $0.name == item.groupName }) ?? item.video.preferredPlayGroup {
+                                    PlayerScreenView(
+                                        video: item.video,
+                                        group: group,
+                                        episodeIndex: min(item.episodeIndex, max(group.episodes.count - 1, 0))
+                                    )
+                                } else {
+                                    VideoDetailView(video: item.video, variants: [item.video])
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    VideoCardView(video: item.video)
+                                        .frame(width: 112)
 
-                                Text("\(item.episodeTitle) · \(item.formattedPosition)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .frame(width: 112, alignment: .leading)
+                                    ProgressView(value: item.progressRatio)
+                                        .tint(.accentColor)
+                                        .frame(width: 112)
+
+                                    Text("\(item.episodeTitle) · \(item.formattedPosition)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .frame(width: 112, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                historyManager.remove(item)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 20))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, Color.black.opacity(0.65))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(4)
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                historyManager.remove(item)
+                            } label: {
+                                Label("刪除此觀看紀錄", systemImage: "trash")
                             }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 16)

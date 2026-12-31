@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 // MARK: - Portable Cross-Platform Cloud DTOs (100% compatible with Android & macOS)
 
@@ -49,6 +50,7 @@ final class CloudSyncManager: ObservableObject {
 
     private let sessionKey = "pandatv_cloud_auth_session_v1"
     private let lastSyncKey = "pandatv_cloud_last_sync_v1"
+    private let pendingHistorySyncKey = "pandatv_pending_history_sync_v1"
 
     @Published var session: CloudAuthSession?
     @Published var isSyncing: Bool = false
@@ -62,6 +64,8 @@ final class CloudSyncManager: ObservableObject {
     private var historyPushTask: Task<Void, Never>?
     private var favoritesPushTask: Task<Void, Never>?
     private var skipRulesPushTask: Task<Void, Never>?
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "com.pandatv.cloudsync.network")
 
     private var firestoreBaseURL: String {
         "https://firestore.googleapis.com/v1/projects/\(projectID)/databases/\(databaseID)/documents"
@@ -69,6 +73,19 @@ final class CloudSyncManager: ObservableObject {
 
     init() {
         loadSession()
+        startNetworkReconnectMonitor()
+    }
+
+    private func startNetworkReconnectMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isSignedIn,
+                      UserDefaults.standard.bool(forKey: self.pendingHistorySyncKey) else { return }
+                await self.syncAll(isInitialMerge: true)
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
     }
 
     // MARK: - Auth
@@ -113,12 +130,14 @@ final class CloudSyncManager: ObservableObject {
         session = nil
         lastError = nil
         UserDefaults.standard.removeObject(forKey: sessionKey)
+        UserDefaults.standard.removeObject(forKey: pendingHistorySyncKey)
     }
 
     // MARK: - Scheduled Background Pushes
 
     func scheduleHistoryPush() {
         guard isSignedIn, !isApplyingRemote else { return }
+        UserDefaults.standard.set(true, forKey: pendingHistorySyncKey)
         historyPushTask?.cancel()
         historyPushTask = Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -187,6 +206,7 @@ final class CloudSyncManager: ObservableObject {
             let now = Date()
             lastSyncDate = now
             UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastSyncKey)
+            UserDefaults.standard.set(false, forKey: pendingHistorySyncKey)
         } catch {
             lastError = error.localizedDescription
         }
@@ -202,8 +222,10 @@ final class CloudSyncManager: ObservableObject {
             let now = Date()
             lastSyncDate = now
             UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastSyncKey)
+            UserDefaults.standard.set(false, forKey: pendingHistorySyncKey)
             lastError = nil
         } catch {
+            UserDefaults.standard.set(true, forKey: pendingHistorySyncKey)
             lastError = error.localizedDescription
         }
     }

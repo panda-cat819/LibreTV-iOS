@@ -324,9 +324,12 @@ final class PlayerController: ObservableObject, ManagedMediaPlayer {
                 durationSeconds: safeDur
             )
         } else if let offline = currentOfflineEpisode {
-            HistoryManager.shared.recordShowProgress(
-                showTitle: offline.videoTitle,
-                groupName: "",
+            HistoryManager.shared.recordOfflineProgress(
+                videoID: offline.videoID,
+                videoTitle: offline.videoTitle,
+                posterURL: offline.posterURL,
+                sourceName: offline.sourceName,
+                streamURL: offline.streamURL,
                 episodeIndex: offline.episodeIndex,
                 episodeTitle: offline.episodeTitle,
                 positionSeconds: pos,

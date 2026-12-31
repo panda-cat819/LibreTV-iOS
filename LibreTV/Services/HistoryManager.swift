@@ -91,6 +91,56 @@ final class HistoryManager: ObservableObject {
         )
     }
 
+    /// Records progress for offline downloaded episodes into both Continue Watching history and per-episode timecodes.
+    func recordOfflineProgress(
+        videoID: String,
+        videoTitle: String,
+        posterURL: String?,
+        sourceName: String,
+        streamURL: String,
+        episodeIndex: Int,
+        episodeTitle: String,
+        positionSeconds: Double,
+        durationSeconds: Double
+    ) {
+        guard positionSeconds.isFinite && positionSeconds >= 1 else { return }
+        let titleKey = normalizedKey(videoTitle)
+        let existingEntry = items.first(where: { normalizedKey($0.video.title) == titleKey })
+        let existingFav = FavoritesManager.shared.favoriteVideos.first(where: { normalizedKey($0.title) == titleKey })
+        let resolvedVideo = existingEntry?.video ?? existingFav ?? VideoItem(
+            vodID: videoID,
+            sourceID: "offline",
+            sourceName: sourceName.isEmpty ? "離線片庫" : sourceName,
+            title: videoTitle,
+            posterURL: posterURL,
+            remarks: nil,
+            year: nil,
+            area: nil,
+            category: nil,
+            actors: nil,
+            director: nil,
+            synopsis: nil,
+            hits: 0,
+            score: 0,
+            updatedTime: nil,
+            playGroups: [
+                PlaySourceGroup(
+                    name: "離線下載",
+                    episodes: [Episode(title: episodeTitle, url: streamURL, index: episodeIndex)]
+                )
+            ]
+        )
+        let groupName = existingEntry?.groupName ?? resolvedVideo.preferredPlayGroup?.name ?? "離線下載"
+        record(
+            video: resolvedVideo,
+            groupName: groupName,
+            episodeIndex: episodeIndex,
+            episodeTitle: episodeTitle,
+            positionSeconds: positionSeconds,
+            durationSeconds: durationSeconds
+        )
+    }
+
     /// Records progress by show title (works for both Online & Offline downloaded episodes!).
     func recordShowProgress(
         showTitle: String,
